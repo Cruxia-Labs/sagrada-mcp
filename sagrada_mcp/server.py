@@ -1010,8 +1010,17 @@ def list_beliefs() -> str:
     """List the typed (halt-eligible) beliefs the preflight gate currently enforces."""
     gate = _get_gate()
     gate.reload()          # reflect edits made this session, same as preflight_action
+    # Redact before serializing. Values extracted from `.env` arrive already digested, but a
+    # rule a human wrote in the policy file (`equals env:API_TOKEN <literal>`) did not — and
+    # this tool hands its output straight to the model. The invariant is that an `env:` value
+    # never leaves this process in plaintext, and this was the hole in it.
     out = [
-        {"entity": b.entity, "rule": b.rule, "value": b.value,
+        {"entity": b.entity, "rule": b.rule,
+         "value": (_preflight_conflict.redact_value(b.value)
+                   if (_preflight_conflict.wants_redaction(b.entity)
+                       and b.rule == _preflight_conflict.RULE_EQUALS
+                       and not getattr(b, "value_redacted", False))
+                   else b.value),
          "belief_class": b.belief_class, "halt_eligible": b.halt_eligible,
          "authority": "builtin" if b.belief_id.startswith("builtin-") else "repo"}
         for b in gate.beliefs

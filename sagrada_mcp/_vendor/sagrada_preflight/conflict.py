@@ -137,6 +137,7 @@ def _copy_action(action):
 
 
 _URL_USERINFO_RE = re.compile(r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<user>[^/@\s:]+)(:(?P<pw>[^/@\s]*))?@")
+_URL_PATH_RE = re.compile(r"(?P<origin>[a-zA-Z][\w+.-]*://[^/\s?#]+)/(?P<path>[^\s?#]+)")
 _QUERY_PAIR_RE = re.compile(r"(?P<lead>[?&#][A-Za-z_][\w.-]*=)(?P<val>[^&#\s]*)")
 
 
@@ -163,6 +164,12 @@ def redact_resource(resource):
         return f"{m.group('scheme')}{user}:{redact_value(pw)}@"
     out = _URL_USERINFO_RE.sub(_user, resource)
     out = _QUERY_PAIR_RE.sub(lambda m: f"{m.group('lead')}{redact_value(m.group('val'))}", out)
+    # And the PATH. Webhook and signed-URL tokens live in path segments
+    # (`/services/T00/B01/<token>`), where no name marks them as secret — query-value and
+    # userinfo redaction walked straight past them. Scheme and host survive, so a receipt
+    # still says which service was targeted; everything after the host is a digest.
+    out = _URL_PATH_RE.sub(
+        lambda m: f"{m.group('origin')}/{redact_value(m.group('path'))}", out)
     return redact_entity_assignments(f"cmd:{out}")[4:] if "=" in out else out
 
 

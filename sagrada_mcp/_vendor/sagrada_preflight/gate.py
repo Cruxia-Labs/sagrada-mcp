@@ -915,6 +915,11 @@ def _command_segments(command: str):
             if not _SEGMENT_SPLIT_CAP_RE.fullmatch(seg or "")]
 
 
+# a subcommand verb: letters/digits/._- only. Deliberately narrow — a name that fails this
+# is an operand, and operands are values, not identity.
+_SUBCOMMAND_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
+
+
 def _scan_cmds(command: str):
     """(assert_key, value) per segment head, plus ('cmd:unresolved', reason) where the
     real command hides behind a wrapper, an expansion, or a pipe into a shell."""
@@ -947,7 +952,14 @@ def _scan_cmds(command: str):
                 continue
             yield (C.to_id_safe(f"cmd:{head}"), "run")
             rest = [w for w in candidate[1:] if not w.startswith("-")]
-            if rest:
+            # ONLY a plain subcommand token. The two-token form exists so a repo can ban
+            # `git push` or `sudo pytest` — a verb, not an operand. It used to take
+            # whatever the first non-flag word was, which put arbitrary caller text into an
+            # entity NAME, and entity names are signed into the receipt, returned to the
+            # model and appended to the ledger: `curl -H "Authorization: Bearer sk-live-…"`
+            # wrote the token into a signed artifact. A real subcommand has no space, colon,
+            # slash or `@`; anything else is an operand and is not identity.
+            if rest and _SUBCOMMAND_RE.fullmatch(rest[0]):
                 yield (C.to_id_safe(f"cmd:{head} {rest[0]}"), "run")
             if head in _SHELL_WRAPPERS:
                 yield ("cmd:unresolved",
