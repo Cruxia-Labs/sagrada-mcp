@@ -45,11 +45,13 @@ try:
     from sagrada_preflight.verifier import verify as _preflight_verify
     from sagrada_preflight import receipt as _preflight_receipt
     from sagrada_preflight import operator_key as _operator_key
+    from sagrada_preflight import conflict as _preflight_conflict
 except ImportError:
     from sagrada_mcp._vendor.sagrada_preflight.gate import RepoGate, suggest_fix
     from sagrada_mcp._vendor.sagrada_preflight.verifier import verify as _preflight_verify
     from sagrada_mcp._vendor.sagrada_preflight import receipt as _preflight_receipt
     from sagrada_mcp._vendor.sagrada_preflight import operator_key as _operator_key
+    from sagrada_mcp._vendor.sagrada_preflight import conflict as _preflight_conflict
 
 # FROZEN CONTRACT (glass-box plan, master-sequence contract 2): the producer id
 # this server writes into every receipt, and the reason-code vocabulary
@@ -69,7 +71,7 @@ mcp = FastMCP(
         "leverage:\n"
         "1. preflight_action(tool, args) — call BEFORE executing any "
         "consequential tool call (deploy, install, write, run). It checks the "
-        "call against the repo's typed beliefs in ~1ms and returns ALLOW or "
+        "call against the repo's typed beliefs in a few milliseconds and returns ALLOW or "
         "HALT with a signed receipt. On HALT: do not execute; apply the "
         "returned fix, or tell the user what rule blocked it and why. Every "
         "verdict is appended to .sagrada/receipts.jsonl, and any receipt can "
@@ -204,7 +206,10 @@ def track_from_text(text: str) -> str:
 def query_decision(term: str) -> str:
     """Look up a tracked decision by term.
 
-    Returns the definition, stability, version, and argumentation status.
+    Returns the term, its definition, its concept id, and its stability when the
+    record has one. (This docstring used to promise "version, and argumentation
+    status" — neither is in the response, and a tool description that names fields
+    the tool does not return sends the model looking for them.)
     Use before acting on or re-litigating a past decision.
 
     Args:
@@ -390,13 +395,24 @@ def ingest_text(text: str, source: str = "unknown") -> str:
             "operation": r.classification,
             "confidence": round(r.confidence, 3),
         }
-        if r.coherence_impact:
-            contradictions = r.coherence_impact.get("new_contradictions", [])
-            if contradictions:
-                entry["contradictions"] = [
-                    f"{c[0]} vs {c[1]}" for c in contradictions
-                    if isinstance(c, (list, tuple)) and len(c) >= 2
-                ]
+        # `coherence_impact` is an Optional[str] — "contradiction_created" /
+        # "contradiction_resolved" (sagrada_tracker/config.py). Calling `.get()` on it
+        # raised AttributeError on EVERY claim that changed the contradiction count, so
+        # the only branch that could populate the advertised `contradictions` field was
+        # the branch that crashed: the tool could never report the one thing it exists to
+        # report. And because `track_from_text` returns a LIST, one contradicting claim
+        # anywhere took down the whole response and lost every clean claim with it.
+        impact = r.coherence_impact
+        if impact:
+            if isinstance(impact, str):
+                entry["coherence_impact"] = impact
+            elif isinstance(impact, dict):
+                pairs = impact.get("new_contradictions") or []
+                if pairs:
+                    entry["contradictions"] = [
+                        f"{c[0]} vs {c[1]}" for c in pairs
+                        if isinstance(c, (list, tuple)) and len(c) >= 2
+                    ]
         output.append(entry)
 
     return json.dumps({
@@ -849,10 +865,17 @@ def crux_status() -> str:
 _gate: Optional["RepoGate"] = None
 
 
+def _repo_root() -> Path:
+    """The project this gate governs. Single definition, because the gate's repo and the
+    cwd a tool-entry-point check resolves relative paths against must never be two
+    different directories."""
+    return Path(os.environ.get("SAGRADA_PROJECT") or os.getcwd())
+
+
 def _get_gate() -> "RepoGate":
     global _gate
     if _gate is None:
-        repo = Path(os.environ.get("SAGRADA_PROJECT") or os.getcwd())
+        repo = _repo_root()
         _gate = RepoGate(repo, operator_version=PRODUCER_ID)
         logger.info("gate loaded %d typed beliefs from %s", len(_gate.beliefs), repo)
     return _gate
@@ -864,7 +887,7 @@ def _ledger_path(repo: Path) -> Path:
     return d / "receipts.jsonl"
 
 
-def _handle_preflight(tool: str, args: dict) -> dict:
+def _handle_preflight(tool: str, args: dict, cwd: str | None = None) -> dict:
     """Gate a proposed tool call; append the verdict to the local ledger.
 
     The block/allow decision is made from the VERDICT and never depends on the ledger
@@ -881,7 +904,27 @@ def _handle_preflight(tool: str, args: dict) -> dict:
     # is over a handful of config files (decisions.sagrada, .env, requirements.txt,
     # package.json); negligible next to signing.
     gate.reload()
-    rec = gate.check(tool, dict(args or {}))
+    try:
+        rec = gate.check(tool, dict(args or {}), cwd=cwd)
+    except _preflight_conflict.UnverifiableReceipt as exc:
+        # The gate refused to MINT — the receipt it would have signed could not be verified
+        # (a repo rule that cannot be evaluated, an unrecognized enum, an identifier outside
+        # the spec's charset). This must be caught here and reported as not-allowed. Letting
+        # it propagate reaches preflight_hook's `except Exception: ... allowing` and turns a
+        # broken rule into a permission — a gate that stops gating when its input is
+        # malformed is the same failure as one that stops gating when its log is unwritable.
+        return {
+            "verdict": None,
+            "allowed": False,
+            "receipt_id": None,
+            "receipt_hash": None,
+            "summary": f"the gate could not produce a verifiable receipt: {exc}",
+            "gate_degraded": {
+                "reason": "the gate would have had to sign a receipt no verifier could "
+                          "confirm, so it signed nothing and the action is not permitted",
+                "detail": str(exc),
+            },
+        }
     verdict = rec["decision"]["verdict"]
     out = {
         "verdict": verdict,
@@ -907,11 +950,16 @@ def _handle_preflight(tool: str, args: dict) -> dict:
                       "this verdict, so the action is not permitted",
             "unreadable": gate.scan_errors,
         }
-    if not gate.beliefs and not getattr(gate, "scan_errors", None):
+    # Keyed on REPO-root beliefs, not the total: the builtin self-protection set means
+    # the list is never empty, but "your repo contributed no rules" is still true and
+    # still the thing a first-time operator must not mistake for enforced-and-clean.
+    _repo_beliefs = [b for b in gate.beliefs
+                     if not getattr(b, "belief_id", "").startswith("builtin-")]
+    if not _repo_beliefs and not getattr(gate, "scan_errors", None):
         out["coverage_warning"] = (
-            "no typed beliefs loaded from this repo — every action is ALLOW. The gate is "
-            "not enforcing anything. Add rules (e.g. a decisions.sagrada file) or check "
-            "SAGRADA_PROJECT points at the intended repo."
+            "no typed beliefs loaded from this repo — the gate is not enforcing any of "
+            "YOUR rules (only its built-in self-protection). Add rules (e.g. a "
+            "decisions.sagrada file) or check SAGRADA_PROJECT points at the intended repo."
         )
     if verdict == "HALT":
         out["fix"] = suggest_fix(rec)
@@ -934,7 +982,12 @@ def preflight_action(tool: str, args: dict) -> str:
     `uvx er1-verify` or the verify_receipt tool: the verdict is recomputable and
     the receipt tamper-evident, so a real refusal cannot be silently rewritten
     (pin the operator key to also prove which gate produced it)."""
-    return json.dumps(_handle_preflight(tool, args), indent=2)
+    # cwd defaults to the project root this gate is scanning. Passing None — the old
+    # default — made every relative Bash write path unresolvable, so this entry point
+    # and the PreToolUse hook returned DIFFERENT verdicts for the same call:
+    # `echo hi > CLAUDE.md` was ALLOW through the tool a stranger installs and HALT
+    # through the hook. One gate, two doors, two answers is worse than either answer.
+    return json.dumps(_handle_preflight(tool, args, cwd=str(_repo_root())), indent=2)
 
 
 @mcp.tool()
@@ -944,14 +997,15 @@ def list_beliefs() -> str:
     gate.reload()          # reflect edits made this session, same as preflight_action
     out = [
         {"entity": b.entity, "rule": b.rule, "value": b.value,
-         "belief_class": b.belief_class, "halt_eligible": b.halt_eligible}
+         "belief_class": b.belief_class, "halt_eligible": b.halt_eligible,
+         "authority": "builtin" if b.belief_id.startswith("builtin-") else "repo"}
         for b in gate.beliefs
     ]
     result = {"beliefs": out, "count": len(out), "repo": str(gate.repo_path)}
-    if not out:
+    if not any(b["authority"] == "repo" for b in out):
         result["coverage_warning"] = (
-            "no typed beliefs loaded — the gate ALLOWs everything. Add rules or check "
-            "SAGRADA_PROJECT."
+            "no typed beliefs loaded from this repo — only the built-in self-protection "
+            "set is in force. Add rules or check SAGRADA_PROJECT."
         )
     return json.dumps(result, indent=2)
 

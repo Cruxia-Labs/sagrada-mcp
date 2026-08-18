@@ -13,7 +13,7 @@ knowledge state.
 ### Mode 1: pip install (clean venv, no repo checkout)
 
 ```bash
-pip install sagrada-mcp        # once published; from a checkout:
+pip install sagrada-mcp        # live on PyPI; from a checkout:
 pip install ./sagrada_mcp
 ```
 
@@ -114,7 +114,7 @@ actions, not as containment.
 | `check_consistency` | Read-only check whether new text contradicts existing knowledge (needs the optional ML battery for NLI) |
 | `verify_chain` | Verify cryptographic integrity of the reasoning chain |
 | `retract_decision` | Retract a previously tracked decision |
-| `what_changed` | Diff of state changes since a given record index |
+| `what_changed` | Prose summary of tracker-state changes since a record index (not a diff: each bucket is truncated to 5 names) |
 
 ### Repo-record / crux (6) — work anywhere, given a `.crux` artifact
 

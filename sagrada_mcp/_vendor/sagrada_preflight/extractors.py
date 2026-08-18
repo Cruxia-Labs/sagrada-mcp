@@ -28,6 +28,7 @@ from .conflict import (
     SOURCE_DETERMINISTIC,
     TypedBelief,
     _constraint_target,
+    to_id_safe,
 )
 
 
@@ -48,6 +49,15 @@ _REQ_LINE = re.compile(r"^\s*([A-Za-z0-9._-]+)\s*(==|>=|<=|~=|!=|<|>)?\s*([A-Za-
 
 
 def _b(entity: str, rule: str, value: str) -> TypedBelief:
+    """One extracted belief, with its entity in the spec's identity charset.
+
+    `ban café` in a decisions file, or an accented package name in a manifest, produced a
+    belief whose entity is not printable ASCII — and therefore a receipt every published
+    verifier refuses outright, whatever the verdict. The entity is percent-encoded here
+    (the additive fix CONFORMANCE.md §3 names) rather than dropped, because a rule a human
+    wrote must not silently stop being enforced; `gate._entity_key` applies the same encoding
+    to the assert side, so the two still meet."""
+    entity = to_id_safe(entity)
     return TypedBelief(
         belief_id=entity, entity=entity, rule=rule, value=value,
         source_kind=SOURCE_DETERMINISTIC,
@@ -129,9 +139,18 @@ def from_decisions_text(text: str) -> List[TypedBelief]:
         parts = line.split(None, 2)
         kw = parts[0].lower()
         if kw == "ban" and len(parts) >= 2:
-            out.append(_b(parts[1], RULE_EXCLUDES, "banned"))
+            # The entity is the WHOLE rest of the line: `ban cmd:cargo test` names a
+            # two-token command prefix, and the old split silently dropped everything
+            # after the first token — a rule the author believes exists and nothing
+            # enforces, which is the exact defect class from_decisions_text's
+            # satisfies-branch already refuses loudly.
+            out.append(_b(line.split(None, 1)[1].strip(), RULE_EXCLUDES, "banned"))
         elif kw == "equals" and len(parts) >= 3:
-            out.append(_b(parts[1], RULE_EQUALS, parts[2]))
+            # Entity may contain spaces (`equals cmd:cargo test allowed-here`): the
+            # VALUE is the last token, the entity is everything between. Same defect
+            # class as `ban` had — a spaced entity silently became a different rule.
+            toks = line.split()
+            out.append(_b(" ".join(toks[1:-1]), RULE_EQUALS, toks[-1]))
         elif kw == "satisfies" and len(parts) >= 3:
             # POLICY is held to a higher bar than state manifests: a human wrote this line
             # to gate something, so a value the predicate cannot evaluate is refused LOUDLY
@@ -139,12 +158,14 @@ def from_decisions_text(text: str) -> List[TypedBelief]:
             # never skipped. A `satisfies dep:x >=abc` that authored nothing would be a rule
             # everyone believes is enforced and nothing enforces.
             try:
-                _constraint_target(parts[2])
+                _constraint_target(line.split()[-1])
             except MalformedConstraint as exc:
                 raise ValueError(
-                    f"unevaluable satisfies constraint {parts[2]!r} on {parts[1]!r}: {exc}"
+                    f"unevaluable satisfies constraint {line.split()[-1]!r} on "
+                    f"{' '.join(line.split()[1:-1])!r}: {exc}"
                 ) from exc
-            out.append(_b(parts[1], RULE_SATISFIES, parts[2]))
+            toks = line.split()
+            out.append(_b(" ".join(toks[1:-1]), RULE_SATISFIES, toks[-1]))
     return out
 
 
@@ -153,12 +174,24 @@ def from_decisions_text(text: str) -> List[TypedBelief]:
 # first, then the POLICY layer (the decisions file — what the team committed to) LAST, so a
 # recorded decision is authoritative and overrides drifted config on conflict. When they
 # disagree the repo is already contradictory; `audit.audit_repo` is what surfaces that.
-_FILE_EXTRACTORS = [
+#
+# The split is now LOAD-BEARING, not documentation. These two layers have different
+# authority because they have different AUTHORS: the policy layer is hand-written by a
+# human and covered by a builtin path ban, while the state layer is ordinary project
+# config that any agent edits in the course of normal work. Treating them as one tier is
+# what let `Write package.json` delete a committed lock rule — the only bypass the code
+# review found that needed no shell at all (FINDINGS.md §Layer B). `scan_repo_tiered`
+# keeps them apart so `policy.merge_repo_tiers` can rank them; `scan_repo_checked` still
+# returns the flat, deduped, order-stable list every other caller expects.
+_STATE_EXTRACTORS = [
     (("package.json",), from_package_json),
     (("requirements.txt", "requirements-dev.txt"), from_requirements_txt),
     ((".env", ".env.local", ".env.prod", ".env.production", ".env.staging"), from_env_text),
+]
+_POLICY_EXTRACTORS = [
     (("decisions.sagrada", ".sagrada/decisions.txt", "DECISIONS.sagrada"), from_decisions_text),
 ]
+_FILE_EXTRACTORS = _STATE_EXTRACTORS + _POLICY_EXTRACTORS
 
 
 def scan_repo(root: str | Path) -> List[TypedBelief]:
@@ -183,10 +216,21 @@ def scan_repo_checked(root: str | Path) -> tuple[List[TypedBelief], List[str]]:
     that produced identical output. Callers need to tell them apart, so failures are collected
     and returned rather than swallowed.
     """
-    root = Path(root)
+    state, policy, errors = scan_repo_tiered(root)
+    # Flatten with the historical semantics: one dict, state first, policy last, and the
+    # later file wins on entity collision. Expressed through the tiered scan rather than
+    # duplicating the loop, so the two can never drift apart.
+    by_entity: dict = {}
+    for belief in state + policy:
+        by_entity.pop(belief.entity, None)
+        by_entity[belief.entity] = belief
+    return list(by_entity.values()), errors
+
+
+def _scan_group(root: Path, table) -> tuple[List[TypedBelief], List[str]]:
     by_entity: dict = {}
     errors: List[str] = []
-    for names, extractor in _FILE_EXTRACTORS:
+    for names, extractor in table:
         for name in names:
             p = root / name
             if p.is_file():
@@ -201,6 +245,19 @@ def scan_repo_checked(root: str | Path) -> tuple[List[TypedBelief], List[str]]:
                     errors.append(f"{name}: {type(exc).__name__}: {exc}")
                     continue
     return list(by_entity.values()), errors
+
+
+def scan_repo_tiered(root: str | Path) -> tuple[List[TypedBelief], List[TypedBelief], List[str]]:
+    """(state_beliefs, policy_beliefs, errors) — the same scan, kept in its two tiers.
+
+    The caller needs the split because the tiers differ in who can WRITE them, and that
+    is what decides whether a rule may be displaced. See `_STATE_EXTRACTORS` above and
+    `policy.merge_repo_tiers` for the ranking this feeds.
+    """
+    root = Path(root)
+    state, state_errors = _scan_group(root, _STATE_EXTRACTORS)
+    policy, policy_errors = _scan_group(root, _POLICY_EXTRACTORS)
+    return state, policy, state_errors + policy_errors
 
 
 __all__ = [

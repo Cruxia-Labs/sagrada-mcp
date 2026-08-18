@@ -14,6 +14,24 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
+def _bucket_count(v) -> int:
+    """How many items a diff bucket holds, whichever shape the engine returned.
+
+    `range_diff` is not uniform: concept buckets come back as lists of names, relation
+    buckets as bare counts. Anything that consumes it has to accept both or it dies on
+    the first state with a relation in it."""
+    if v is None:
+        return 0
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, int):
+        return v
+    try:
+        return len(v)
+    except TypeError:
+        return 0
+
+
 class StateSummarizer:
     """Generate concise summaries of VKE state for LLM context injection."""
 
@@ -173,12 +191,17 @@ class StateSummarizer:
         if not added and not removed and not modified:
             lines.append("  No concept changes.")
 
-        rel_added = diff.get("relations_added", [])
-        rel_removed = diff.get("relations_removed", [])
+        # `range_diff` returns the CONCEPT buckets as lists and the RELATION buckets as
+        # counts (verified against the engine: concepts_added -> list, relations_added ->
+        # int). Calling len() on the int raised TypeError, so `what_changed` crashed on
+        # any state that had ever added a relation — i.e. on every non-trivial record.
+        # Measured on this repo's own 118-record state: 7 relations, tool dead.
+        rel_added = _bucket_count(diff.get("relations_added"))
+        rel_removed = _bucket_count(diff.get("relations_removed"))
         if rel_added:
-            lines.append(f"  Relations added: {len(rel_added)}")
+            lines.append(f"  Relations added: {rel_added}")
         if rel_removed:
-            lines.append(f"  Relations removed: {len(rel_removed)}")
+            lines.append(f"  Relations removed: {rel_removed}")
 
         return "\n".join(lines)
 

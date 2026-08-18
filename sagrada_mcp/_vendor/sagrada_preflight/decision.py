@@ -61,12 +61,37 @@ class PreflightGate:
     def sequence(self) -> int:
         return self._sequence
 
-    def preflight(self, beliefs: list, action: C.ProposedAction) -> dict:
-        """Run the gate on a proposed action. Returns a signed action receipt."""
+    def preflight(self, beliefs: list, action: C.ProposedAction,
+                  extra_top_level: Optional[dict] = None) -> dict:
+        """Run the gate on a proposed action. Returns a signed action receipt.
+
+        THE ORDER HERE IS THE WHOLE CONTRACT. Everything the verdict will depend on is
+        materialized FIRST — the action's values coerced to the strings that will be signed,
+        the sibling-vocabulary bans expanded into real beliefs — and only then is the
+        snapshot taken and the predicate run. That is what makes the receipt self-contained:
+        `conflict()` sees exactly the bytes `beliefs[]` and `action.asserts` will carry, so
+        er1-verify's exact-match recompute cannot reach a different verdict.
+
+        Raises `C.UnverifiableReceipt` rather than signing something no verifier can confirm
+        (a malformed rule, an unrecognized enum, a non-ASCII identifier). Callers must treat
+        that as a refusal — see `sagrada_mcp.server._handle_preflight`, which converts it to
+        `allowed: False`; letting it propagate would hit the hook's fail-open and turn a
+        broken rule into a permission.
+        """
+        action = C.normalize_action(action)
+        beliefs = C.expand_sibling_bans(beliefs)
+        beliefs = C.expand_unresolved_guards(beliefs)
+        C.validate_beliefs(beliefs)
+
         belief_records = [C.belief_to_record(b) for b in beliefs]
         pre_root = R.state_root(belief_records)
 
-        c = C.conflict(beliefs, action)
+        try:
+            c = C.conflict(beliefs, action)
+        except C.MalformedConstraint as exc:
+            raise C.UnverifiableReceipt(
+                f"a repo rule cannot be evaluated ({exc}); the gate will not sign a verdict "
+                f"the published verifier calls malformed — fix the rule") from exc
         if c is not None:
             decision = {
                 "verdict": "HALT",
@@ -76,6 +101,13 @@ class PreflightGate:
                 "current": c.current,
                 "proposed": c.proposed,
             }
+            # Additive, and ABSENT unless non-empty: single-conflict receipts (and every
+            # golden vector) stay byte-identical. Verifiers ignore unknown decision keys
+            # (er1.schema.json `additionalProperties: true`) and their recompute stops at
+            # the first conflict, so this is signed context, never part of the claim.
+            extras = C.conflicts_after(beliefs, action, c)
+            if extras:
+                decision["also_conflicting"] = [x.belief_id for x in extras]
             post_root = None                         # HALT: no state transition
         else:
             decision = {
@@ -101,6 +133,13 @@ class PreflightGate:
             key_tier=self.key_tier,
             unevaluated=C.unevaluated_constraints(beliefs, action),
         )
+        if extra_top_level:
+            # Additive top-level fields (the lock's `policy` block, one-shot
+            # `policy_drift`): signed alongside, ignored by every recompute
+            # (er1.schema.json additionalProperties: true), and present ONLY when a
+            # lock is in force — no-lock receipts stay byte-identical.
+            for k, v in extra_top_level.items():
+                unsigned.setdefault(k, v)
         signed = R.sign(unsigned, self._sk)
 
         # advance the chain
