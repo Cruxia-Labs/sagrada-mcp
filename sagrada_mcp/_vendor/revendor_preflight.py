@@ -4,7 +4,15 @@
 Same doctrine as the sagrada_tracker vendoring (see README.md): the server
 always imports the REAL packages first and falls back to these copies, so a
 repo checkout or a published install behaves identically and this directory is
-dead code there. Run from the cruxia-engine repo root after any change to
+dead code there.
+
+NOTE FOR READERS OF THE PUBLIC REPO: this script regenerates the vendored
+copies FROM their upstream sources, which live in a private repository. It
+cannot run here, and it is kept in the tree because it is the exact,
+auditable statement of how these copies were produced and what was rewritten
+in them — not as something you are expected to execute. See _vendor/README.md.
+
+Run from the upstream repo root after any change to
 sagrada_preflight/{conflict,extractors,decision,receipt,verifier,gate}.py,
 sagrada_preflight/spec/golden_vectors.json, or
 chain-receipt-core/python/chain_receipt_core/canonical.py:

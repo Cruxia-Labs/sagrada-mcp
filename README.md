@@ -8,13 +8,36 @@ content-addressed memory of design decisions, claim revisions, contradictions,
 and the cryptographically verifiable chain of edits that produced the current
 knowledge state.
 
+## What this repository is
+
+The source of the `sagrada-mcp` package on PyPI, so you can read what you
+installed instead of taking our word for it.
+
+The repo was created after 0.3.0 shipped. Its first commit is that release's
+source, verbatim, tagged `v0.3.0` — so the code you install and the code you
+read can be checked against each other:
+
+```bash
+pip download sagrada-mcp==0.3.0 --no-binary :all: --no-deps -d /tmp/pypi
+tar xzf /tmp/pypi/sagrada_mcp-0.3.0.tar.gz -C /tmp
+git archive v0.3.0 | tar x -C /tmp/tagged
+diff -r /tmp/tagged /tmp/sagrada_mcp-0.3.0 --exclude PKG-INFO   # no output
+```
+
+CI runs that diff on every push. **`main` is ahead of `v0.3.0`** and carries
+unreleased work; `pip install sagrada-mcp` gives you the tag, not the branch.
+
+What is *not* here: the compiled `sagrada` engine (Rust), which the 12
+reasoning-tracker tools need. It installs from PyPI as `sagrada-engine`, and
+its source is not published. The preflight gate — the part that refuses — is
+in this repo, is pure Python, and does not depend on the engine.
+
 ## Installation
 
 ### Mode 1: pip install (clean venv, no repo checkout)
 
 ```bash
-pip install sagrada-mcp        # live on PyPI; from a checkout:
-pip install ./sagrada_mcp
+pip install sagrada-mcp
 ```
 
 This installs the server plus vendored copies of its not-yet-published
@@ -55,17 +78,21 @@ dependencies (see `_vendor/README.md`). One server, **21 tools**:
   they return a clear JSON error naming the missing piece — never a
   traceback.
 
-### Mode 2: repo checkout
-
-From the parent repository root (all packages importable in place):
+### Mode 2: from a clone of this repo
 
 ```bash
+git clone https://github.com/Cruxia-Labs/sagrada-mcp && cd sagrada-mcp
+pip install -e ".[dev]"
 python -m sagrada_mcp.server
+pytest -q
 ```
 
-The server always prefers the repo's real `sagrada_tracker` and
-`scripts/ert/ask_grammar.py` over the vendored copies, so a checkout behaves
-exactly as before.
+The server prefers the real `sagrada_tracker` / `sagrada_preflight` packages
+when they are importable and falls back to the copies in
+`sagrada_mcp/_vendor/` otherwise — so it behaves identically here and in the
+upstream tree those copies come from. In a clone the vendored copies are what
+runs, and the test suite binds the same ones the server did
+(`tests/conftest.py` prints which, in the pytest header).
 
 ## Configure in Claude Code / Claude Desktop
 

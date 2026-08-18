@@ -121,8 +121,7 @@ _ENGINE_ERROR = (
     "reasoning-tracker tools can't run — they need the compiled engine for "
     "state operations and chain verification. The repo-record tools "
     "(repo_asof, what_replaced, stale_rule_check, crux_status) still work "
-    "without it. (Contributors: build it from the cruxia-engine checkout — "
-    "`maturin develop` in engine/python.)"
+    "without it. Install it with `pip install sagrada-engine`."
 )
 
 

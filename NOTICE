@@ -1,0 +1,9 @@
+sagrada-mcp
+Copyright 2026 Cruxia-Labs
+
+This product includes software developed by Cruxia-Labs (https://github.com/Cruxia-Labs).
+
+Portions of this distribution under sagrada_mcp/_vendor/ are copies of modules
+that are not yet published as their own packages. They carry the same
+Apache-2.0 license as the rest of this repository, and their provenance and
+swap-out plan are documented in sagrada_mcp/_vendor/README.md.

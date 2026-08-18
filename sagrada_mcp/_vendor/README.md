@@ -15,9 +15,17 @@ except ImportError:
 A repo checkout (or a future `pip install sagrada-tracker`) therefore behaves
 exactly as before; this directory is dead code in that case.
 
+## Where these come from
+
+The sources below live in a private repository, so you cannot clone them and
+diff for yourself. What you *can* check is that these copies behave: they are
+covered by this repo's test suite, which runs against exactly the copy the
+server imports (see `tests/conftest.py`). We would rather say that plainly
+than imply a provenance you have no way to verify.
+
 ## Contents and sources
 
-| Vendored file | Source (cruxia-engine repo) | Changes vs source |
+| Vendored file | Source (path in the private upstream repo) | Changes vs source |
 |---|---|---|
 | `sagrada_tracker/*.py` | `sagrada_tracker/*.py` | intra-package imports rewritten to relative (`from sagrada_tracker.X` → `from .X`); nothing else |
 | `sagrada_tracker/persistence/*.py` | `sagrada_tracker/persistence/*.py` | same relative-import rewrite |
