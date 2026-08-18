@@ -33,8 +33,12 @@ jobs:
         # resolves to what pip installed. Running at the repo root would silently
         # test the source tree and prove nothing about the wheel.
         run: |
-          mkdir -p /tmp/cold && cp -r tests /tmp/cold/
+          mkdir -p /tmp/cold && cp -r . /tmp/cold/
+          rm -rf /tmp/cold/sagrada_mcp          # force the import to resolve from the install
           cd /tmp/cold && python -m pytest tests -q
+      - name: The suite really did run against the installed package
+        run: |
+          cd /tmp/cold && python -c "import sagrada_mcp, pathlib, sys; p = pathlib.Path(sagrada_mcp.__file__).resolve(); sys.exit(0) if 'site-packages' in p.parts else sys.exit(f'imported the source tree, not the install: {p}')"
 
   wheel:
     runs-on: ubuntu-latest

@@ -46,8 +46,14 @@ def _bind() -> None:
         try:
             importlib.import_module(bare)
             continue                      # the real package wins, untouched
-        except ImportError:
-            pass
+        except ImportError as exc:
+            # Only "the module is not installed" earns a fallback. A real package that IS
+            # installed but raises ImportError while loading (a broken dependency of its
+            # own, a partial install) must surface as itself — silently substituting the
+            # vendored copy there would hide exactly the breakage worth knowing about.
+            missing = getattr(exc, "name", None)
+            if missing is not None and missing != bare and not bare.startswith(missing + "."):
+                raise
         if vendored is None:              # namespace package (scripts, scripts.ert)
             mod = types.ModuleType(bare)
             mod.__path__ = []

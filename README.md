@@ -20,7 +20,7 @@ read can be checked against each other:
 ```bash
 pip download sagrada-mcp==0.3.0 --no-binary :all: --no-deps -d /tmp/pypi
 tar xzf /tmp/pypi/sagrada_mcp-0.3.0.tar.gz -C /tmp
-git archive v0.3.0 | tar x -C /tmp/tagged
+mkdir -p /tmp/tagged && git archive v0.3.0 | tar x -C /tmp/tagged
 diff -r /tmp/tagged /tmp/sagrada_mcp-0.3.0 --exclude PKG-INFO   # no output
 ```
 
@@ -66,10 +66,11 @@ dependencies (see `_vendor/README.md`). One server, **21 tools**:
   machine, then a swap of the signing key shows up.* Each clause matters — a
   signature proves possession of a file, and files copy.
 
-  For Claude Code there is also an ENFORCED layer: the
-  `sagrada-preflight-hook` console script registers as a PreToolUse hook and
-  blocks HALTed calls in-band (see `preflight_hook.py` for the one-line
-  registration).
+  For Claude Code there is also an ENFORCED layer: the `sagrada-preflight-hook`
+  console script can be wired as a PreToolUse hook, and then blocks HALTed calls
+  in-band. Installing the package does **not** register it — nothing here edits your
+  Claude settings. You add it yourself; `preflight_hook.py` carries the exact
+  one-line entry to paste.
 - The 6 **repo-record (crux) tools** are fully functional given a `.crux`
   artifact (`SAGRADA_CRUX`). Without one they return a helpful error string.
 - The 12 **reasoning-tracker tools** additionally need the compiled
@@ -83,8 +84,15 @@ dependencies (see `_vendor/README.md`). One server, **21 tools**:
 ```bash
 git clone https://github.com/Cruxia-Labs/sagrada-mcp && cd sagrada-mcp
 pip install -e ".[dev]"
-python -m sagrada_mcp.server
 pytest -q
+```
+
+To run the server itself, note that it speaks MCP over stdio and **does not exit** — it
+waits for a client, so run it from your MCP client's config rather than expecting a
+prompt back:
+
+```bash
+python -m sagrada_mcp.server     # blocks; Ctrl-C to stop
 ```
 
 The server prefers the real `sagrada_tracker` / `sagrada_preflight` packages
@@ -158,9 +166,11 @@ state_root, receipt) for offline verification.
 | `key_history` | Every recorded value of one tracked key, oldest first, with the record reference |
 | `key_status` | Whether a tracked key is live, retired, or died-and-came-back |
 
-No artifact? Each crux tool returns a pointer instead of failing:
-`no .crux artifact found — set SAGRADA_CRUX to the artifact path (build one
-with: python -m scripts.ert.distill transform <repo>)`.
+**There is no public builder for `.crux` artifacts yet.** The reader is here and is
+stdlib-only, so these six tools work fully against an artifact you already have — but the
+tool that *builds* one is not in this repo and is not published. If you have no artifact,
+each crux tool returns a pointer rather than failing, and until a builder ships that
+pointer is the honest end of the road for a public user.
 
 ## Resources provided (3)
 

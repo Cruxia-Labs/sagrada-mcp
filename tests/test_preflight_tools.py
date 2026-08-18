@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent.parent
+# tests/ sits at the repo root here (it was one level deeper in the tree this
+# package was extracted from), so the root is two parents up, not three.
+REPO = Path(__file__).resolve().parent.parent
 
 
 def _mk_repo(tmp_path: Path) -> Path:
@@ -103,8 +106,12 @@ def test_list_beliefs_reports_what_the_gate_enforces(server):
 # ── the PreToolUse hook: Claude Code's enforced layer ──
 
 def _run_hook(payload, cwd_env=None):
-    env = {"PATH": "/usr/bin:/bin",
-           "PYTHONPATH": f"{REPO}:{REPO}/chain-receipt-core/python"}
+    # Inherit the real environment: the hand-built one pointed PYTHONPATH at
+    # `chain-receipt-core/python`, a path that exists only in the private upstream, and
+    # pinned PATH to /usr/bin:/bin. It passed only because the subprocess is launched via
+    # an absolute sys.executable and resolves the package from the install — i.e. the env
+    # was inert. The vendored chain_receipt_core resolves through sagrada_mcp._vendor.
+    env = {**os.environ, "PYTHONPATH": str(REPO)}
     return subprocess.run(
         [sys.executable, "-m", "sagrada_mcp.preflight_hook"],
         input=payload if isinstance(payload, str) else json.dumps(payload),

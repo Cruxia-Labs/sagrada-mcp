@@ -45,8 +45,14 @@ Read it before you rely on one.
 ## What is deterministic (and therefore can gate a build)
 
 The preflight gate: belief compilation, conflict detection, the verdict, and the receipt. Pure
-Python, no model, no network, no clock, and **no dependency on the compiled engine** — refusal
-works even where the engine does not install.
+Python, no model, no network, and **no dependency on the compiled engine** — refusal works even
+where the engine does not install.
+
+Precisely: **the verdict** is a deterministic function of the recorded inputs and involves no
+clock. **The receipt around it** is stamped with a wall-clock time and carries a generated id, so
+two receipts for the same verdict are not byte-identical. Those fields are metadata *about* the
+check, never inputs *to* it — which is why a verifier can recompute the verdict from a receipt it
+has never seen before.
 
 ## What is advisory (and never gates)
 

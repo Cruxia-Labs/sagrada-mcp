@@ -37,6 +37,7 @@ importorskip-guarded — without it `sagrada_mcp.server` will not import at all.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,9 @@ import pytest
 
 pytest.importorskip("mcp.server.fastmcp")
 
-REPO = Path(__file__).resolve().parent.parent.parent
+# tests/ sits at the repo root here (it was one level deeper in the tree this
+# package was extracted from), so the root is two parents up, not three.
+REPO = Path(__file__).resolve().parent.parent
 
 # Files the builtin self-protection set bans outright (sagrada_preflight/builtins.py):
 # the rules files, the lock, the ledger, and the hook registration itself.
@@ -207,8 +210,12 @@ def test_the_enforced_hook_really_does_block_this_end_to_end(tmp_path):
     """The other half of the measurement, run as the real subprocess Claude Code runs:
     exit 2 with a provable refusal. This is what the MCP tool entry point owes parity to."""
     _mk_repo(tmp_path)
-    env = {"PATH": "/usr/bin:/bin",
-           "PYTHONPATH": f"{REPO}:{REPO}/chain-receipt-core/python"}
+    # Inherit the real environment: the hand-built one pointed PYTHONPATH at
+    # `chain-receipt-core/python`, a path that exists only in the private upstream, and
+    # pinned PATH to /usr/bin:/bin. It passed only because the subprocess is launched via
+    # an absolute sys.executable and resolves the package from the install — i.e. the env
+    # was inert. The vendored chain_receipt_core resolves through sagrada_mcp._vendor.
+    env = {**os.environ, "PYTHONPATH": str(REPO)}
     r = subprocess.run(
         [sys.executable, "-m", "sagrada_mcp.preflight_hook"],
         input=json.dumps({"tool_name": "Bash",

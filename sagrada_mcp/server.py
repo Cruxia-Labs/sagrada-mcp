@@ -568,7 +568,8 @@ def _crux_dir() -> Path:
         return hits[0]
     raise RuntimeError(
         "no .crux artifact found — set SAGRADA_CRUX to the artifact path "
-        "(build one with: python -m scripts.ert.distill transform <repo>)"
+        "(no public builder for .crux artifacts has shipped yet — this server reads "
+        "them, it does not build them)"
     )
 
 
