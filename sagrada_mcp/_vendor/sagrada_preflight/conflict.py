@@ -50,6 +50,11 @@ SECRET_DIGEST_PREFIX = "redacted-sha256:"
 REDACTED_ENTITY_PREFIXES = ("env:",)
 
 
+def _sha256_hex(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def wants_redaction(entity: str) -> bool:
     """Is this entity's VALUE secret-bearing (as opposed to its name)?"""
     return isinstance(entity, str) and entity.startswith(REDACTED_ENTITY_PREFIXES)
@@ -58,14 +63,17 @@ def wants_redaction(entity: str) -> bool:
 def redact_value(value) -> str:
     """`v` -> `redacted-sha256:<hex>`; already-redacted values pass through unchanged.
 
-    Idempotent on purpose: this runs at extraction AND again over the action's asserts,
-    and double-hashing one side would break the comparison in a way no test that only
-    checks "no plaintext" would notice."""
+    NOT idempotent, deliberately. It used to pass through any value already carrying the
+    marker, so that an already-digested belief could be re-redacted harmlessly — but the
+    action side is ATTACKER-CONTROLLED, and the digest of an allowed value is printed in
+    every receipt this product asks you to share. An action could therefore set the
+    variable to the literal digest text, skip hashing, and compare equal to the belief:
+    a HALT became an ALLOW with a string anyone could read off a published receipt.
+
+    Redacted state is now carried by `TypedBelief.value_redacted` and by hashing each side
+    exactly once at a known point, never by inspecting the text."""
     text = "" if value is None else str(value)
-    if text.startswith(SECRET_DIGEST_PREFIX):
-        return text
-    import hashlib
-    return SECRET_DIGEST_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return SECRET_DIGEST_PREFIX + _sha256_hex(text)
 
 
 def is_redacted(value) -> bool:
@@ -73,13 +81,35 @@ def is_redacted(value) -> bool:
 
 
 def _cmp_value(entity, value):
+    # only reached from the RULE_EQUALS branch, so the `satisfies` carve-out above cannot
+    # apply here — equality is order-preserving under digesting either way
     """The form a value is COMPARED in — digested for secret-bearing entities.
 
     Equality is preserved by digesting (equal plaintexts digest equal, unequal digest
     unequal), so a receipt minted before redaction existed recomputes to the verdict it
     already carries, and one minted after recomputes to the same verdict a published
     verifier derives from its two recorded strings."""
-    return redact_value(value) if wants_redaction(entity) else value
+    if not wants_redaction(entity):
+        return value
+    # Idempotent HERE, and only here. Re-evaluation paths compare a LIVE belief (plaintext,
+    # straight off the policy file) against the asserts RECORDED in an old receipt (already
+    # digested) — the revocation sweep invented revocations when this side-stepped that.
+    #
+    # This does not reopen the replay bypass. That attack needed an attacker-supplied value
+    # to reach a comparison un-hashed; the action side is now digested unconditionally at
+    # INGRESS (redact_action_secrets, before the snapshot), so a value that arrives holding
+    # the marker has already been hashed into `redacted-sha256:<hash-of-the-marker-text>`
+    # and can never equal `redacted-sha256:<hash-of-the-plaintext>`. Ingress normalization
+    # is what closes it; this is only about not hashing a final value twice.
+    return value if is_redacted(value) else redact_value(value)
+
+
+def digest_excerpt(text: str) -> str:
+    """A short, non-reversible stand-in for caller-supplied text in a receipt field.
+
+    Enough to correlate two identical segments across receipts, and useless for reading
+    back what the segment said."""
+    return _sha256_hex("" if text is None else str(text))[:16]
 
 
 def redact_belief_secrets(beliefs):
@@ -92,8 +122,8 @@ def redact_belief_secrets(beliefs):
     for b in beliefs:
         value = getattr(b, "value", None)
         if (wants_redaction(getattr(b, "entity", "")) and b.rule == RULE_EQUALS
-                and value is not None and not is_redacted(value)):
-            b = replace(b, value=redact_value(value))
+                and value is not None and not getattr(b, "value_redacted", False)):
+            b = replace(b, value=redact_value(value), value_redacted=True)
         out.append(b)
     return out
 
@@ -106,17 +136,30 @@ def _copy_action(action):
     return replace(action, asserts=dict(asserts)) if is_dataclass(action) else action
 
 
-def redact_action_secrets(action):
-    """Digest the asserted values of secret-bearing entities, in place-safe fashion.
+def redact_action_secrets(action, beliefs=()):
+    """Digest the asserted values of secret-bearing entities.
 
-    Applies to EVERY secret-bearing entity, not only those a belief happens to mention:
-    an `excludes` conflict records the proposed value too, so an entity with no matching
-    belief can still put a credential in a signed decision block."""
+    Applies to every secret-bearing entity, not only those a belief happens to mention: an
+    `excludes` conflict records the proposed value too, so an entity with no matching
+    belief can still put a credential in a signed decision block.
+
+    EXCEPT where digesting would destroy the predicate. Digest-vs-digest decides an
+    `equals` exactly as plaintext-vs-plaintext would, and `excludes` tests presence and
+    never reads the value — but `satisfies` PARSES its value as a version. Digesting that
+    turned every `satisfies env:X` rule into an unparseable comparison, and a
+    CONSTRAINT_VIOLATION HALT became a silent ALLOW: enforcement quietly switched off on
+    exactly the rules a repo writes to pin a version.
+
+    So an entity is redacted only when no halt-eligible `satisfies` belief reads its value.
+    A version constraint is a poor place to keep a credential; a rule that stops firing is
+    a worse outcome than a version string in a receipt."""
     asserts = getattr(action, "asserts", None)
     if not isinstance(asserts, dict):
         return action
+    parsed = {b.entity for b in beliefs
+              if getattr(b, "halt_eligible", True) and b.rule == RULE_SATISFIES}
     for entity in list(asserts):
-        if wants_redaction(entity):
+        if wants_redaction(entity) and entity not in parsed:
             asserts[entity] = redact_value(asserts[entity])
     return action
 
@@ -141,6 +184,10 @@ class TypedBelief:
     value: str                        # expected value / banned marker / version constraint
     status: str = STATUS_ACTIVE       # active | superseded
     source_kind: str = SOURCE_DETERMINISTIC
+    # Set by whoever digested this value, and never inferred from the value's text. See
+    # redact_value: trusting a `redacted-sha256:` PREFIX meant an action could present the
+    # marker itself and be waved through un-hashed. Not serialized into the receipt.
+    value_redacted: bool = False
 
     @property
     def belief_class(self) -> str:
@@ -515,7 +562,10 @@ def is_id_safe(s: str) -> bool:
     return isinstance(s, str) and all(_ID_MIN <= ord(ch) <= _ID_MAX for ch in s)
 
 
-_ASSIGN_IN_ENTITY_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
+# `.+$`, not `[^\s]+`: shlex has already isolated the assignment into ONE token, so a
+# quoted secret keeps its spaces (`API_TOKEN='x sk-live-…'`). Stopping at the first space
+# digested `x` and left the rest of the credential in the entity name.
+_ASSIGN_IN_ENTITY_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=(.+)$")
 
 
 def redact_entity_assignments(entity: str) -> str:
@@ -784,5 +834,6 @@ __all__ = [
     "RULE_EQUALS", "RULE_EXCLUDES", "RULE_SATISFIES",
     "SECRET_DIGEST_PREFIX", "wants_redaction", "redact_value", "is_redacted",
     "redact_action_secrets", "redact_belief_secrets", "redact_entity_assignments",
+    "digest_excerpt",
     "SOURCE_DETERMINISTIC", "SOURCE_NL", "STATUS_ACTIVE", "STATUS_SUPERSEDED",
 ]

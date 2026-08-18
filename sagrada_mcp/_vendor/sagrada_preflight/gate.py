@@ -904,8 +904,13 @@ def _scan_cmds(command: str):
         except ValueError:
             # Unbalanced quoting the gate cannot resolve. Announce it rather than drop
             # it: an unparseable segment is exactly where something is hiding.
+            # A DIGEST, not the text. Announcing the segment was right; quoting 60 raw
+            # bytes of it into an assert VALUE was not — that value is signed into the
+            # receipt, returned to the model, and appended to the ledger, so an
+            # unparseable command carrying a credential leaked it through the very fix
+            # that was closing the bypass.
             yield ("cmd:unresolved",
-                   f"segment {seg.strip()[:60]!r} could not be parsed as a command")
+                   f"a command segment could not be parsed (sha256:{C.digest_excerpt(seg)})")
             continue
         words = _strip_grouping(words)
         if not words:
@@ -992,11 +997,10 @@ def _scan_git(command: str):
         try:
             words = _skip_env_prefix(shlex.split(_cut_at_redirect(seg)))
         except ValueError:
-            # same law as _scan_cmds: unparseable is announced, never dropped. _scan_cmds
-            # runs over the same text and emits its own marker, so this is belt-and-braces
-            # for a caller that scans git alone.
+            # same law as _scan_cmds: unparseable is announced (as a digest, never as the
+            # raw text), and never dropped
             yield ("cmd:unresolved",
-                   f"segment {seg.strip()[:60]!r} could not be parsed as a command")
+                   f"a command segment could not be parsed (sha256:{C.digest_excerpt(seg)})")
             continue
         if not words or words[0].rsplit("/", 1)[-1] != "git":
             continue

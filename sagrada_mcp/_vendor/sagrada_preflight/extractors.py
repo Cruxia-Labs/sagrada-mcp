@@ -49,7 +49,7 @@ _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\
 _REQ_LINE = re.compile(r"^\s*([A-Za-z0-9._-]+)\s*(==|>=|<=|~=|!=|<|>)?\s*([A-Za-z0-9._*+-]+)?")
 
 
-def _b(entity: str, rule: str, value: str) -> TypedBelief:
+def _b(entity: str, rule: str, value: str, value_redacted: bool = False) -> TypedBelief:
     """One extracted belief, with its entity in the spec's identity charset.
 
     `ban café` in a decisions file, or an accented package name in a manifest, produced a
@@ -61,7 +61,7 @@ def _b(entity: str, rule: str, value: str) -> TypedBelief:
     entity = to_id_safe(entity)
     return TypedBelief(
         belief_id=entity, entity=entity, rule=rule, value=value,
-        source_kind=SOURCE_DETERMINISTIC,
+        source_kind=SOURCE_DETERMINISTIC, value_redacted=value_redacted,
     )
 
 
@@ -81,7 +81,12 @@ def from_env_text(text: str) -> List[TypedBelief]:
             # belief value is signed into every receipt the gate mints. See
             # conflict.SECRET_DIGEST_PREFIX for why this is uniform rather than
             # heuristic. The assert side is digested to match in decision.preflight.
-            out.append(_b(f"env:{key}", RULE_EQUALS, redact_value(val)))
+            # digested here so the plaintext never exists as a belief value at all — not
+            # in memory, not in `list_beliefs`, not in a receipt. The flag is what marks it
+            # as ALREADY redacted; without it the value would be digested a second time
+            # downstream while the action side was digested once, and the two would stop
+            # meeting (a legitimate deploy started HALTing).
+            out.append(_b(f"env:{key}", RULE_EQUALS, redact_value(val), value_redacted=True))
     return out
 
 

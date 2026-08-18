@@ -133,3 +133,55 @@ def test_an_unreadable_MANIFEST_still_mints_a_receipt(tmp_path):
         assert rec["receipt_id"], "an unreadable manifest must still produce a receipt"
     finally:
         (tmp_path / "requirements.txt").chmod(0o644)
+
+
+# ── regressions introduced BY the first redaction fix, found by review round 2 ─────
+
+def test_a_replayed_digest_cannot_impersonate_the_plaintext(tmp_path):
+    """The sharpest one: redaction must not become an authentication bypass.
+
+    `redact_value` used to pass through any value already carrying the marker, so it could
+    be handed the marker instead of a secret and would skip hashing. The digest of an
+    allowed value is printed in every receipt this product asks you to SHARE — so anyone
+    holding a receipt could set the variable to that digest text and turn a HALT into an
+    ALLOW. Hashing is unconditional at ingress now."""
+    (tmp_path / "decisions.sagrada").write_text("equals env:DEPLOY_TARGET staging\n")
+    gate = RepoGate(tmp_path, operator_version="test/0.0")
+    forged = C.redact_value("staging")          # readable off any published receipt
+    rec = gate.check("Bash", {"command": f"export DEPLOY_TARGET={forged} && ./deploy.sh"})
+    assert rec["decision"]["verdict"] == "HALT", "a replayed digest was accepted as the value"
+    assert gate.check("Bash", {"command": "export DEPLOY_TARGET=staging && ./deploy.sh"}
+                      )["decision"]["verdict"] == "ALLOW"
+
+
+def test_satisfies_rules_on_env_entities_still_enforce(tmp_path):
+    """Digesting is order-preserving for `equals`; it DESTROYS `satisfies`.
+
+    A digested version string does not parse, so every `satisfies env:X` rule silently
+    stopped firing — a CONSTRAINT_VIOLATION HALT became an ALLOW. Verdict preservation was
+    only ever proven for equality; the carve-out is what makes the claim true."""
+    (tmp_path / "decisions.sagrada").write_text("satisfies env:TOOL_VERSION >=2.0\n")
+    gate = RepoGate(tmp_path, operator_version="test/0.0")
+    assert gate.check("Bash", {"command": "export TOOL_VERSION=1.0 && ./run.sh"}
+                      )["decision"]["verdict"] == "HALT"
+    assert gate.check("Bash", {"command": "export TOOL_VERSION=2.5 && ./run.sh"}
+                      )["decision"]["verdict"] == "ALLOW"
+
+
+def test_an_unparseable_segment_does_not_quote_the_secret_back(tmp_path):
+    """The bypass fix announced unparseable segments — by quoting 60 raw bytes of them
+    into an assert VALUE, which is signed, returned to the model, and appended to the
+    ledger. A digest correlates repeats without disclosing anything."""
+    (tmp_path / "decisions.sagrada").write_text("ban lib:boto3\n")
+    gate = RepoGate(tmp_path, operator_version="test/0.0")
+    rec = gate.check("Bash", {"command": "echo 'sk-live-" + SECRET + ""})
+    assert SECRET not in json.dumps(rec)
+
+
+def test_a_quoted_assignment_with_spaces_is_redacted_whole(tmp_path):
+    """The entity-name redaction stopped at the first space, so a quoted credential left
+    its tail in the receipt."""
+    (tmp_path / "decisions.sagrada").write_text("ban lib:boto3\n")
+    gate = RepoGate(tmp_path, operator_version="test/0.0")
+    rec = gate.check("Bash", {"command": f"export API_TOKEN='x {SECRET}' && ./deploy.sh"})
+    assert SECRET not in json.dumps(rec)

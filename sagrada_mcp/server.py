@@ -948,12 +948,22 @@ def _handle_preflight(tool: str, args: dict, cwd: str | None = None) -> dict:
     # enforcing hook keys on `allowed`, so leaving that True while printing a warning means the
     # banned action runs and the warning scrolls past. "No rules" is fine; "could not read the
     # rules" is not, and only the scan can tell them apart.
-    if getattr(gate, "scan_errors", None):
-        out["allowed"] = False
-        out["gate_degraded"] = {
-            "reason": "a rules file exists but could not be read — the gate cannot vouch for "
-                      "this verdict, so the action is not permitted",
-            "unreadable": gate.scan_errors,
+    # NOT `scan_errors`. An unreadable RULES file never reaches here at all — the gate
+    # refuses to mint (see RepoGate.check), so there is no receipt to disagree with. What
+    # used to arrive here was a STATE-file error (a malformed package.json), and blanking
+    # `allowed` beside a freshly minted, freshly appended ALLOW receipt recreated the very
+    # split this was supposed to close: blocked in the result, permitted in the record.
+    #
+    # A state-file error is already carried honestly: the manifest asserts
+    # `manifest:unresolved`, which fails closed WITH evidence in the receipt. So report it
+    # and leave the verdict as the receipt states.
+    state_errors = [e for e in (getattr(gate, "scan_errors", None) or [])
+                    if e not in (getattr(gate, "policy_scan_errors", None) or [])]
+    if state_errors:
+        out["scan_warning"] = {
+            "reason": "a config file exists but could not be read; the gate recorded the gap "
+                      "in the receipt rather than guessing at its contents",
+            "unreadable": state_errors,
         }
     # Keyed on REPO-root beliefs, not the total: the builtin self-protection set means
     # the list is never empty, but "your repo contributed no rules" is still true and

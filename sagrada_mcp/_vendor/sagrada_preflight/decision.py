@@ -86,7 +86,7 @@ class PreflightGate:
         # verdict is identical to what the plaintexts would have produced. Doing this
         # after the snapshot would sign the plaintext; doing it after conflict() would
         # leave the raw value in decision.current / decision.proposed.
-        action = C.redact_action_secrets(action)
+        action = C.redact_action_secrets(action, beliefs)
         # ...and the belief side, for EVERY belief, not just the ones extractors built from
         # `.env`. A rule a human wrote in the policy file (`equals env:DEPLOY_TARGET staging`)
         # is signed into receipts exactly like an extracted one, and if only one side were
