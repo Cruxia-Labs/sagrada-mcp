@@ -79,6 +79,20 @@ class PreflightGate:
         broken rule into a permission.
         """
         action = C.normalize_action(action)
+        # Secret redaction, BEFORE the snapshot and before conflict() — the same reason
+        # everything else here is materialized first. The action's asserts for
+        # secret-bearing entities become digests, exactly as their beliefs already are
+        # (extractors.from_env_text), so `equals` compares digest to digest and the
+        # verdict is identical to what the plaintexts would have produced. Doing this
+        # after the snapshot would sign the plaintext; doing it after conflict() would
+        # leave the raw value in decision.current / decision.proposed.
+        action = C.redact_action_secrets(action)
+        # ...and the belief side, for EVERY belief, not just the ones extractors built from
+        # `.env`. A rule a human wrote in the policy file (`equals env:DEPLOY_TARGET staging`)
+        # is signed into receipts exactly like an extracted one, and if only one side were
+        # digested the two would stop meeting and a legitimate deploy would HALT. Uniform on
+        # both sides is the only arrangement where the verdict is provably unchanged.
+        beliefs = C.redact_belief_secrets(beliefs)
         beliefs = C.expand_sibling_bans(beliefs)
         beliefs = C.expand_unresolved_guards(beliefs)
         C.validate_beliefs(beliefs)

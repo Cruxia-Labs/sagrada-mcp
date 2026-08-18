@@ -25,13 +25,13 @@ import pytest
 
 # bare name -> vendored module path (None = pure namespace shim)
 _VENDORED = {
+    # Top-level names only. A dotted entry here would be probed with
+    # importlib.import_module("pkg.child") AFTER the parent was aliased — which succeeds
+    # through the aliased parent's __path__ and loads a SECOND copy of the child, the exact
+    # duplication this file exists to prevent. Children are registered from the vendored
+    # package object instead, by _bind_submodules.
     "sagrada_tracker": "sagrada_mcp._vendor.sagrada_tracker",
-    "sagrada_tracker.config": "sagrada_mcp._vendor.sagrada_tracker.config",
-    "sagrada_tracker.tracker": "sagrada_mcp._vendor.sagrada_tracker.tracker",
     "sagrada_preflight": "sagrada_mcp._vendor.sagrada_preflight",
-    "sagrada_preflight.gate": "sagrada_mcp._vendor.sagrada_preflight.gate",
-    "sagrada_preflight.receipt": "sagrada_mcp._vendor.sagrada_preflight.receipt",
-    "sagrada_preflight.operator_key": "sagrada_mcp._vendor.sagrada_preflight.operator_key",
     # the distill kit's reader: `from scripts.ert import crux`
     "scripts": None,
     "scripts.ert": None,
@@ -39,6 +39,33 @@ _VENDORED = {
 }
 
 BOUND_FROM_VENDOR: set = set()
+
+
+def _bind_submodules(bare: str, vendored: str) -> None:
+    """Register EVERY submodule of a vendored package under its bare name.
+
+    Binding only the parent and a hand-listed few is not enough: an unlisted submodule
+    still imports — through the parent's __path__ — as a SECOND, distinct module object.
+    Two module objects mean two copies of every class in them, so `except Foo` and
+    `pytest.raises(Foo)` silently stop matching the Foo the code actually raised. That is
+    the same "suite and server hold different copies" failure this file exists to prevent,
+    reached by a route the hand-written list did not cover.
+    """
+    import pkgutil
+    pkg = sys.modules.get(bare)
+    if pkg is None or not hasattr(pkg, "__path__"):
+        return
+    for info in pkgutil.iter_modules(pkg.__path__):
+        child_bare = f"{bare}.{info.name}"
+        if child_bare in sys.modules:
+            continue
+        try:
+            child = importlib.import_module(f"{vendored}.{info.name}")
+        except ImportError:
+            continue
+        sys.modules[child_bare] = child
+        setattr(pkg, info.name, child)
+        BOUND_FROM_VENDOR.add(child_bare)
 
 
 def _bind() -> None:
@@ -65,6 +92,12 @@ def _bind() -> None:
         if parent and parent in sys.modules:
             setattr(sys.modules[parent], child, mod)
         BOUND_FROM_VENDOR.add(bare)
+
+    # and every remaining submodule of each vendored package, so no unlisted one can
+    # load a second time under a different name
+    for bare, vendored in _VENDORED.items():
+        if vendored is not None and "." not in bare:
+            _bind_submodules(bare, vendored)
 
 
 _bind()

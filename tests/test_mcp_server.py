@@ -12,12 +12,9 @@ import pytest
 import sagrada_mcp.server as server_module
 
 # Bind the tracker classes THROUGH the server module rather than importing
-# `sagrada_tracker` directly. The server resolves real-package-first with a
-# vendored fallback (see sagrada_mcp/_vendor/README.md); importing the bare
-# name here would (a) fail outright in a standalone clone, where only the
-# vendored copy exists, and (b) in a monorepo checkout silently test a
-# DIFFERENT copy than the server bound. This way the suite always exercises
-# whatever the code under test actually imported.
+# `sagrada_tracker` directly: in a standalone clone only the vendored copy exists,
+# and in a checkout that has both this guarantees the suite tests the copy the
+# server actually bound.
 TrackerConfig = server_module.TrackerConfig
 ReasoningTracker = server_module.ReasoningTracker
 

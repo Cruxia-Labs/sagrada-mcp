@@ -878,13 +878,34 @@ _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--ex
 _FORCE_FLAGS = {"-f", "--force", "--force-with-lease", "--force-if-includes"}
 
 
+def _command_segments(command: str):
+    """Segments of a command line, split only on separators OUTSIDE quotes.
+
+    `_SEGMENT_SPLIT_RE.split` was used here, and it splits inside quotes too. Measured
+    against the shipped gate: `bash -c "echo hi; pytest"` split into `bash -c "echo hi`
+    and ` pytest"`, both of which `shlex.split` rejects as unbalanced — and the rejection
+    was swallowed by a bare `except ValueError: continue`. The result was that the command
+    asserted NOTHING AT ALL: not `cmd:bash`, not `cmd:pytest`, and not even the
+    `cmd:unresolved` marker that exists precisely to catch a shell wrapper. `sh -c
+    "pytest -q"` (no separator inside the quotes) resolved correctly, so the bypass needed
+    only a `;`, `&&`, `||` or newline inside the payload.
+
+    A gate whose scanner silently drops what it cannot parse is not failing closed."""
+    return [seg for seg in _split_segments(command)
+            if not _SEGMENT_SPLIT_CAP_RE.fullmatch(seg or "")]
+
+
 def _scan_cmds(command: str):
     """(assert_key, value) per segment head, plus ('cmd:unresolved', reason) where the
     real command hides behind a wrapper, an expansion, or a pipe into a shell."""
-    for seg in _SEGMENT_SPLIT_RE.split(_strip_heredocs(command)):
+    for seg in _command_segments(_strip_heredocs(command)):
         try:
             words = shlex.split(_cut_at_redirect(seg))
         except ValueError:
+            # Unbalanced quoting the gate cannot resolve. Announce it rather than drop
+            # it: an unparseable segment is exactly where something is hiding.
+            yield ("cmd:unresolved",
+                   f"segment {seg.strip()[:60]!r} could not be parsed as a command")
             continue
         words = _strip_grouping(words)
         if not words:
@@ -967,10 +988,15 @@ def _git_verb_index(words: list) -> Optional[int]:
 
 def _scan_git(command: str):
     """(assert_key, value) for git verbs, push refs, and force pushes."""
-    for seg in _SEGMENT_SPLIT_RE.split(_strip_heredocs(command)):
+    for seg in _command_segments(_strip_heredocs(command)):
         try:
             words = _skip_env_prefix(shlex.split(_cut_at_redirect(seg)))
         except ValueError:
+            # same law as _scan_cmds: unparseable is announced, never dropped. _scan_cmds
+            # runs over the same text and emits its own marker, so this is belt-and-braces
+            # for a caller that scans git alone.
+            yield ("cmd:unresolved",
+                   f"segment {seg.strip()[:60]!r} could not be parsed as a command")
             continue
         if not words or words[0].rsplit("/", 1)[-1] != "git":
             continue
@@ -1418,6 +1444,8 @@ class RepoGate:
         on `lib:boto3` too, and the surface that answers "what does this gate enforce?" must
         say so rather than showing a shorter list than the receipts do."""
         state_beliefs, policy_beliefs, self.scan_errors = X.scan_repo_tiered(self.repo_path)
+        # split out separately: only an unreadable RULES file refuses to mint (see check)
+        self.policy_scan_errors = X.policy_scan_errors(self.repo_path)
         # Two roots now: the builtin self-protection set (builtins.py — the always-on
         # layer whose first job is protecting the files that decide whether this gate
         # runs) and everything the scanner produces as `repo` authority. The lock
@@ -1480,6 +1508,23 @@ class RepoGate:
         `cwd` is the shell working directory the caller KNOWS (the PreToolUse hook
         payload carries it); without it, relative bash write tokens are skipped
         rather than guessed — see _assert_bash_write_paths."""
+        if self.policy_scan_errors:
+            # A rules file that EXISTS but could not be read leaves the belief set empty for
+            # the wrong reason, and an empty belief set ALLOWs everything. The server used to
+            # mint the receipt first and then set `allowed = False` beside it — so the
+            # enforced outcome was "blocked" while the SIGNED receipt, and the ledger line,
+            # both recorded ALLOW. For a product whose claim is that the receipt is the
+            # record of what happened, an attestation that disagrees with the enforcement is
+            # worse than no attestation: it is a signed statement that the action was
+            # permitted, produced at the moment the gate knew least.
+            #
+            # Same contract as policy_error below, for the same reason: refuse to mint. The
+            # caller reports a degraded refusal with no receipt (see
+            # sagrada_mcp.server._handle_preflight).
+            raise C.UnverifiableReceipt(
+                "a rules file exists but could not be read "
+                f"({'; '.join(map(str, self.policy_scan_errors))}); the gate will not sign a verdict "
+                f"it cannot vouch for — fix the unreadable file")
         if self.policy_error:
             # A policy set that could not be assembled must not gate: no beliefs
             # means ALLOW-everything, which is the OPPOSITE of what a collision

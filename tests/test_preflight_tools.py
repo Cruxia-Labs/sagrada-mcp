@@ -324,6 +324,12 @@ def test_unreadable_rules_do_not_produce_a_clean_allow(tmp_path, monkeypatch):
         assert out["allowed"] is False, "the hook keys on `allowed`; True here means the install runs"
         assert "gate_degraded" in out
         assert out["gate_degraded"]["unreadable"], "must name the file it could not read"
+        # And no receipt at all. Previously the gate minted first and set `allowed = False`
+        # beside it, so the ledger recorded a SIGNED ALLOW for an action that was blocked —
+        # the attestation contradicted the enforcement. Refusing to mint is the only shape
+        # where the two cannot disagree.
+        assert out["verdict"] is None and out["receipt_id"] is None
+        assert "receipt" not in out
     finally:
         (tmp_path / "decisions.sagrada").chmod(0o644)
         S._gate = None

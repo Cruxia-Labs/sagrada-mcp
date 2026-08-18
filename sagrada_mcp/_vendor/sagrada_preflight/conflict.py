@@ -26,10 +26,101 @@ by er1-verify) and the PRODUCER-SIDE preparation (``validate_beliefs``, ``normal
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Optional
 
 # Rule kinds a typed belief can impose on its entity.
+# ── secret redaction ────────────────────────────────────────────────────────────
+# `.env` is a secrets file, and every value read out of one used to be copied verbatim
+# into the belief set — which meant it was signed into EVERY receipt (not just receipts
+# about that entity), returned to the model in the preflight result, and appended to
+# `.sagrada/receipts.jsonl`, the file this product exists to hand to someone else.
+#
+# So `env:` values are recorded as digests, on BOTH sides, always. The predicate for
+# `equals` is exact string equality, so digest-vs-digest matches exactly when
+# plaintext-vs-plaintext would have: the verdict is unchanged and an offline verifier
+# recomputes it with no new logic — it compares the two strings it was handed, as before.
+#
+# Uniform, rather than "only values that look secret": a heuristic that decides which
+# values are sensitive is a heuristic that is eventually wrong about one, and the cost of
+# being wrong is a leaked credential in a signed, shared artifact. The cost of being
+# uniform is that a receipt names the variable that mismatched rather than its value.
+SECRET_DIGEST_PREFIX = "redacted-sha256:"
+REDACTED_ENTITY_PREFIXES = ("env:",)
+
+
+def wants_redaction(entity: str) -> bool:
+    """Is this entity's VALUE secret-bearing (as opposed to its name)?"""
+    return isinstance(entity, str) and entity.startswith(REDACTED_ENTITY_PREFIXES)
+
+
+def redact_value(value) -> str:
+    """`v` -> `redacted-sha256:<hex>`; already-redacted values pass through unchanged.
+
+    Idempotent on purpose: this runs at extraction AND again over the action's asserts,
+    and double-hashing one side would break the comparison in a way no test that only
+    checks "no plaintext" would notice."""
+    text = "" if value is None else str(value)
+    if text.startswith(SECRET_DIGEST_PREFIX):
+        return text
+    import hashlib
+    return SECRET_DIGEST_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def is_redacted(value) -> bool:
+    return isinstance(value, str) and value.startswith(SECRET_DIGEST_PREFIX)
+
+
+def _cmp_value(entity, value):
+    """The form a value is COMPARED in — digested for secret-bearing entities.
+
+    Equality is preserved by digesting (equal plaintexts digest equal, unequal digest
+    unequal), so a receipt minted before redaction existed recomputes to the verdict it
+    already carries, and one minted after recomputes to the same verdict a published
+    verifier derives from its two recorded strings."""
+    return redact_value(value) if wants_redaction(entity) else value
+
+
+def redact_belief_secrets(beliefs):
+    """Digest the VALUES of secret-bearing beliefs, whatever built them.
+
+    `excludes` beliefs are left alone: their value is not a compared value (the rule is
+    "this entity must not appear at all"), and blanking it would change what the receipt
+    records without protecting anything the action side has not already digested."""
+    out = []
+    for b in beliefs:
+        value = getattr(b, "value", None)
+        if (wants_redaction(getattr(b, "entity", "")) and b.rule == RULE_EQUALS
+                and value is not None and not is_redacted(value)):
+            b = replace(b, value=redact_value(value))
+        out.append(b)
+    return out
+
+
+def _copy_action(action):
+    """Shallow copy with a fresh asserts dict — redaction must not mutate the caller's."""
+    asserts = getattr(action, "asserts", None)
+    if not isinstance(asserts, dict):
+        return action
+    return replace(action, asserts=dict(asserts)) if is_dataclass(action) else action
+
+
+def redact_action_secrets(action):
+    """Digest the asserted values of secret-bearing entities, in place-safe fashion.
+
+    Applies to EVERY secret-bearing entity, not only those a belief happens to mention:
+    an `excludes` conflict records the proposed value too, so an entity with no matching
+    belief can still put a credential in a signed decision block."""
+    asserts = getattr(action, "asserts", None)
+    if not isinstance(asserts, dict):
+        return action
+    for entity in list(asserts):
+        if wants_redaction(entity):
+            asserts[entity] = redact_value(asserts[entity])
+    return action
+
+
 RULE_EQUALS = "equals"        # the action's value for the entity must equal `value`
 RULE_EXCLUDES = "excludes"    # the entity (e.g. a banned lib/pattern) must not be used
 RULE_SATISFIES = "satisfies"  # the action's value must satisfy a version constraint `value`
@@ -296,6 +387,21 @@ def conflict(beliefs: list, action: ProposedAction) -> Optional[Conflict]:
     belief here carries known enum values and every asserted value is a string. Raises
     MalformedConstraint if a `satisfies` RULE cannot be evaluated — the caller must refuse
     to mint rather than sign a verdict no verifier can confirm (see decision.py).
+
+    Secret-bearing values are digested on BOTH sides here as well as at the producing
+    boundary. This is the choke point every re-evaluation path goes through — the
+    revocation sweep, the audit trace, bisect, swarm, the leaderboard — and each of those
+    compares LIVE beliefs against the asserts recorded in an old receipt. Redacting only
+    at mint time would leave those paths comparing a plaintext belief against a digested
+    assert, which reads as a mismatch: the revocation sweep invented a revocation for an
+    action nothing had changed about.
+
+    Doing it here is verdict-preserving, including for receipts minted before any of this
+    existed: digesting both sides of an equality cannot change its outcome (equal
+    plaintexts digest equal, unequal digest unequal), and `redact_value` is idempotent, so
+    an already-digested pair passes through untouched. That property is also why no
+    published verifier needs to change — er1-verify compares the two strings the receipt
+    hands it, and those two strings still agree exactly when they used to.
     """
     for b in beliefs:
         if not b.halt_eligible:
@@ -307,7 +413,13 @@ def conflict(beliefs: list, action: ProposedAction) -> Optional[Conflict]:
         elif b.entity in action.asserts:
             proposed = str(action.asserts[b.entity])
             if b.rule == RULE_EQUALS:
-                if proposed != b.value:
+                # Compare in redacted space, report in the caller's. Rewriting the
+                # REPORTED values here would put a digest in decision.current while the
+                # receipt's beliefs[] still carried the plaintext they were built from —
+                # and an offline verifier, recomputing from those recorded values, would
+                # derive a different pair than the decision block states. The two must
+                # agree byte for byte; that agreement is the whole claim.
+                if _cmp_value(b.entity, proposed) != _cmp_value(b.entity, b.value):
                     return Conflict(b.belief_id, b.entity, "SUPERSEDED_VALUE", b.value, proposed)
             elif b.rule == RULE_SATISFIES:
                 # MalformedConstraint PROPAGATES. It used to be caught here and turned into
@@ -403,8 +515,28 @@ def is_id_safe(s: str) -> bool:
     return isinstance(s, str) and all(_ID_MIN <= ord(ch) <= _ID_MAX for ch in s)
 
 
+_ASSIGN_IN_ENTITY_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
+
+
+def redact_entity_assignments(entity: str) -> str:
+    """`cmd:export API_TOKEN=hunter2` -> `cmd:export API_TOKEN=redacted-sha256:…`
+
+    The command scanner records the wrapped command as part of the entity NAME, so a
+    credential passed inline (`export TOKEN=… && ./deploy.sh`, `FOO=… cmd`) landed in a
+    signed receipt through the entity rather than through any value — which the value-side
+    redaction could not see. Scoped to `cmd:` entities and to tokens that look like an
+    environment assignment, so package specifiers like `dep:pkg==1.0` are untouched.
+
+    Applied inside `to_id_safe`, which both the belief side and the assert side already
+    call, so a rule written about a command still matches the action that runs it."""
+    if not entity.startswith("cmd:") or "=" not in entity:
+        return entity
+    return _ASSIGN_IN_ENTITY_RE.sub(lambda m: f"{m.group(1)}={redact_value(m.group(2))}", entity)
+
+
 def to_id_safe(s: str) -> str:
-    """Percent-encode an identifier into the spec's ASCII identity charset.
+    """Percent-encode an identifier into the spec's ASCII identity charset (and redact any
+    inline environment assignment the name carries — see `redact_entity_assignments`).
 
     CONFORMANCE.md §3 states the cost of the ASCII rule and names the fix: "the additive fix
     is percent-encoding non-ASCII identifiers at the producer". This is that, and it is the
@@ -427,6 +559,7 @@ def to_id_safe(s: str) -> str:
     identifiers are `[A-Za-z_]\\w*`) — whereas the double-encoding bug fires on the first
     accented dependency in a requirements.txt.
     """
+    s = redact_entity_assignments(s)
     if is_id_safe(s):
         return s
     out = []
@@ -649,5 +782,7 @@ __all__ = [
     "expand_unresolved_guards", "UNRESOLVED_GUARD_FAMILIES",
     "is_id_safe", "to_id_safe", "sibling_entities",
     "RULE_EQUALS", "RULE_EXCLUDES", "RULE_SATISFIES",
+    "SECRET_DIGEST_PREFIX", "wants_redaction", "redact_value", "is_redacted",
+    "redact_action_secrets", "redact_belief_secrets", "redact_entity_assignments",
     "SOURCE_DETERMINISTIC", "SOURCE_NL", "STATUS_ACTIVE", "STATUS_SUPERSEDED",
 ]

@@ -121,7 +121,8 @@ _ENGINE_ERROR = (
     "reasoning-tracker tools can't run — they need the compiled engine for "
     "state operations and chain verification. The repo-record tools "
     "(repo_asof, what_replaced, stale_rule_check, crux_status) still work "
-    "without it. Install it with `pip install sagrada-engine`."
+    "without it. (Contributors: build it from the cruxia-engine checkout — "
+    "`maturin develop` in engine/python.)"
 )
 
 
@@ -923,6 +924,10 @@ def _handle_preflight(tool: str, args: dict, cwd: str | None = None) -> dict:
                 "reason": "the gate would have had to sign a receipt no verifier could "
                           "confirm, so it signed nothing and the action is not permitted",
                 "detail": str(exc),
+                # Name the files, when that is what went wrong. An operator who chmod'd a
+                # rules file by accident needs to be told WHICH one, not just that the gate
+                # is unhappy — and this used to be reported beside a signed ALLOW receipt.
+                "unreadable": list(getattr(gate, "policy_scan_errors", []) or []),
             },
         }
     verdict = rec["decision"]["verdict"]

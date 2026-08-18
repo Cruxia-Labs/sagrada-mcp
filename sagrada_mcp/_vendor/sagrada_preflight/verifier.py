@@ -27,6 +27,7 @@ from typing import List, Optional
 
 from . import conflict as C
 from . import receipt as R
+from . import standalone_verify as SV
 
 
 @dataclass
@@ -126,6 +127,24 @@ def verify(receipt: dict, *, prev_receipt: Optional[dict] = None,
             )
         if recomputed is not None and recorded.get("conflicting_belief_id") != recomputed.belief_id:
             errs.append("verdict: conflicting_belief_id does not match the recomputed conflict")
+
+        # 4b. THE DECLARATION RULE (er1-verify 1.0.1 semantics). This verifier checked the
+        # verdict and stopped, while SCOPE_OF_CERTIFICATION and the published verifier both
+        # say a declared coverage gap is recomputed and enforced — so `verify_receipt`, the
+        # tool a user reaches for first, reported a clean pass on a receipt the published
+        # verifier would refuse. "Checked and passed" and "could not check" rendered
+        # identically, in the verifier whose job is to tell them apart.
+        #
+        # Delegated to standalone_verify rather than reimplemented: a second copy of this
+        # predicate is how the producer and the spec drifted into disagreeing on 131 of 208
+        # cells once already. One implementation, called from both.
+        checks["coverage"] = True
+        _, cov_err = SV._check_unevaluated(
+            belief_records, action.get("asserts", {}) or {},
+            receipt.get("coverage"), recomputed_verdict)
+        if cov_err:
+            checks["coverage"] = False
+            errs.append(f"coverage: {cov_err}")
         # post_state_root consistency: ALLOW leaves the state at pre_state_root; HALT applies
         # nothing, so it carries no post-state. A drift here means the producer disagrees with
         # itself about what the action did.

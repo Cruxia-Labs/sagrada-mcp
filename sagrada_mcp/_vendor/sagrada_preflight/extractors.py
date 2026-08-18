@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import List
 
 from .conflict import (
+    redact_value,
     MalformedConstraint,
     RULE_EQUALS,
     RULE_EXCLUDES,
@@ -76,7 +77,11 @@ def from_env_text(text: str) -> List[TypedBelief]:
         key, val = m.group(1), m.group(2)
         val = val.strip().strip('"').strip("'")
         if val:
-            out.append(_b(f"env:{key}", RULE_EQUALS, val))
+            # Digest, never the plaintext: this file is where credentials live, and a
+            # belief value is signed into every receipt the gate mints. See
+            # conflict.SECRET_DIGEST_PREFIX for why this is uniform rather than
+            # heuristic. The assert side is digested to match in decision.preflight.
+            out.append(_b(f"env:{key}", RULE_EQUALS, redact_value(val)))
     return out
 
 
@@ -192,6 +197,19 @@ _POLICY_EXTRACTORS = [
     (("decisions.sagrada", ".sagrada/decisions.txt", "DECISIONS.sagrada"), from_decisions_text),
 ]
 _FILE_EXTRACTORS = _STATE_EXTRACTORS + _POLICY_EXTRACTORS
+
+
+def policy_scan_errors(root: str | Path) -> List[str]:
+    """Only the errors from RULES files — `decisions.sagrada` and friends.
+
+    An unreadable MANIFEST and an unreadable RULES FILE are different failures and must not
+    be treated alike. An unreadable `requirements.txt` is handled by asserting
+    `manifest:unresolved`, which fails closed WITH a receipt naming the gap — strictly better
+    than refusing, because it produces evidence. An unreadable rules file has no such
+    fallback: the belief set is empty for the wrong reason, and empty means ALLOW-everything,
+    so there is nothing to vouch for and the gate must not sign.
+    """
+    return _scan_group(Path(root), _POLICY_EXTRACTORS)[1]
 
 
 def scan_repo(root: str | Path) -> List[TypedBelief]:

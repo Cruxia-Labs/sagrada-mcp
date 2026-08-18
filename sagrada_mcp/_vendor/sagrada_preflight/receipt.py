@@ -47,6 +47,29 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def _b64url_decode_exact(s: str, *, length: int) -> bytes:
+    """Decode CANONICAL unpadded base64url of an exact byte length, or raise ValueError.
+
+    `_b64url_decode` accepts several spellings of the same bytes — padded, and the standard
+    `+/` alphabet — so the signature TEXT of a receipt could be rewritten while verification
+    still passed. That contradicts the guarantee this format is sold on ("flip a single byte
+    and verification fails"): two byte-different receipt files verified identically, which
+    defeats any equality or dedup check keyed on the receipt as a document.
+
+    The fix is to require the one canonical spelling and re-encode to prove it: decode, then
+    check the input is exactly what encoding those bytes produces. Nothing we mint is
+    affected — the producer has always emitted unpadded urlsafe — so this rejects only
+    receipts whose signature block was rewritten after signing."""
+    if not isinstance(s, str):
+        raise ValueError("expected a base64url string")
+    raw = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    if len(raw) != length:
+        raise ValueError(f"expected {length} bytes, got {len(raw)}")
+    if base64.urlsafe_b64encode(raw).decode().rstrip("=") != s:
+        raise ValueError("non-canonical base64url encoding")
+    return raw
+
+
 def _now_rfc3339() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
@@ -117,8 +140,9 @@ def verify_signature(receipt: dict) -> bool:
     if not sigblock or sigblock.get("algorithm") != "ed25519":
         return False
     try:
-        pub = _b64url_decode(sigblock["public_key"])
-        sig = _b64url_decode(sigblock["signature"])
+        # Ed25519: a public key is exactly 32 bytes and a signature exactly 64.
+        pub = _b64url_decode_exact(sigblock["public_key"], length=32)
+        sig = _b64url_decode_exact(sigblock["signature"], length=64)
         Ed25519PublicKey.from_public_bytes(pub).verify(sig, receipt_digest(receipt))
         return True
     except (InvalidSignature, KeyError, ValueError):
