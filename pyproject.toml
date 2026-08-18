@@ -1,0 +1,85 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sagrada-mcp"
+version = "0.3.0"
+description = "Sagrada MCP server: track and verify reasoning state for AI systems via Model Context Protocol"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Mars Ausili", email = "mars@cruxia.ai"},
+]
+keywords = ["mcp", "model-context-protocol", "claude", "reasoning", "epistemic", "agent-memory", "provenance"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    # UPPER BOUND IS LOAD-BEARING, not caution. mcp 2.0.0 removed mcp.server.fastmcp
+    # entirely (rewritten as mcp.server.mcpserver), so an unbounded ">=1.0.0" resolves to 2.x
+    # on a fresh install and this server fails at import for every new user. Caught by a
+    # cold-install test, not by any suite here -- the dev environment already had 1.x pinned.
+    # Migrating to the 2.x server API is real work and belongs in its own change.
+    "mcp>=1.0.0,<2.0.0",
+    # The operator IS the product: the compiled engine is a hard dependency
+    # (glass-box plan, locked decision 1). _engine_missing() in server.py is
+    # kept as belt-and-braces for source installs on platforms without a wheel.
+    "sagrada-engine>=0.3.0",
+    # Ed25519 signing/verification for preflight action receipts.
+    "cryptography>=41",
+    # NOTE: sagrada-tracker is not yet published to PyPI. Until it is, the
+    # exact modules the server needs are vendored under _vendor/ (real
+    # package wins when importable — see _vendor/README.md for the swap
+    # plan). Uncomment once published, then delete _vendor/sagrada_tracker/.
+    # "sagrada-tracker>=0.1.0",
+]
+
+[project.optional-dependencies]
+# The repo-record (crux) tools are an optional capability, not an optional
+# install: their `.crux` reader is vendored and stdlib-only, so the extra is
+# intentionally empty. It exists as a declared seam — when the distill kit's
+# reader is published, its dependency goes here. Without an artifact (or the
+# kit), the crux tools return a helpful error string, never an ImportError.
+crux = []
+dev = ["pytest>=7.0", "pytest-cov", "build", "twine"]
+
+[project.scripts]
+sagrada-mcp = "sagrada_mcp.server:main"
+sagrada-preflight-hook = "sagrada_mcp.preflight_hook:main"
+
+[project.urls]
+Homepage = "https://github.com/Cruxia-Labs/sagrada-mcp"
+Repository = "https://github.com/Cruxia-Labs/sagrada-mcp"
+Issues = "https://github.com/Cruxia-Labs/sagrada-mcp/issues"
+
+[tool.hatch.build]
+exclude = ["**/__pycache__", "**/*.pyc"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"__init__.py" = "sagrada_mcp/__init__.py"
+"server.py" = "sagrada_mcp/server.py"
+"preflight_hook.py" = "sagrada_mcp/preflight_hook.py"
+"_vendor" = "sagrada_mcp/_vendor"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "__init__.py",
+    "server.py",
+    "preflight_hook.py",
+    "_vendor",
+    "pyproject.toml",
+    "README.md",
+]

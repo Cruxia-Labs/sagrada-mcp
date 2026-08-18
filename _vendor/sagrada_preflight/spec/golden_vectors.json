@@ -1,0 +1,900 @@
+{
+  "fixed_inputs": {
+    "chain_seed_utf8": "golden-vectors/v0",
+    "created_at": "2026-01-01T00:00:00Z",
+    "ed25519_private_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "public_key_b64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+  },
+  "operator_version": "sagrada-preflight/0.1",
+  "primitives": [
+    {
+      "args_hash": "sha256:da1672fe66ec505e1af2355c72132dde9fcf490d24a8d79a72fbb680f7032528",
+      "name": "equals_mismatch_halt",
+      "state_root": "sha256:2b30e439e72218252410340b3b64274d66e8f291456046525e4731ba57b729ce"
+    },
+    {
+      "args_hash": "sha256:70bacbbd3dbf6ccea5f20b7c16a7b030050ffc4701005ad13753a3b8449baaaf",
+      "name": "banned_entity_halt",
+      "state_root": "sha256:470fbf85fe4b1a3e8a8b0468e73a68cc882b3cd74418e2eb3c8648033a7de4eb"
+    },
+    {
+      "args_hash": "sha256:095c219155d0effca9b41777ef751a5f91008994f6df870d24f1499ac8b9a0cc",
+      "name": "constraint_violation_halt",
+      "state_root": "sha256:e4ecb7a68266a52065f87abb99892760a064c8928752956cc2c4776958c03298"
+    },
+    {
+      "args_hash": "sha256:d601790b532f604f93c73f5a818da2f696a08df75a5755040ce37a715ee9eb18",
+      "name": "coherent_allow",
+      "state_root": "sha256:2b30e439e72218252410340b3b64274d66e8f291456046525e4731ba57b729ce"
+    },
+    {
+      "args_hash": "sha256:2d996ae393d67d33617324be2cda5ff459a2937799a605c1b6912623cc0114ed",
+      "name": "amber_belief_does_not_halt",
+      "state_root": "sha256:b2bb27fbbaec8c91239ccee40d0bd41872fb2abae46ae9ba34910a1fa195ce24"
+    },
+    {
+      "args_hash": "sha256:da1672fe66ec505e1af2355c72132dde9fcf490d24a8d79a72fbb680f7032528",
+      "name": "superseded_belief_skipped",
+      "state_root": "sha256:94a64d90120a902c7f48ee7ef8c547b709a32727f9809bbe3182be31acf668e5"
+    },
+    {
+      "args_hash": "sha256:fd777ed60799344cd51f56d22bb6e1ca406fca84ce302739eaef7868f088dd73",
+      "name": "unpinned_install_declared_gap",
+      "state_root": "sha256:e4ecb7a68266a52065f87abb99892760a064c8928752956cc2c4776958c03298"
+    },
+    {
+      "args_hash": "sha256:6b5c052ad6e685336b082bb42572cceae808a9b9c9b563a68ee336355d040f21",
+      "name": "neq_constraint_satisfied_allow",
+      "state_root": "sha256:d5249dd4fefe04f47129fc408a77e8aab53ae46937bfcd7a63152515bcdd755e"
+    },
+    {
+      "args_hash": "sha256:334b9b52f041a790957ba4f748bad878911192e10b5336aca85f4f1a775f13c6",
+      "name": "neq_constraint_violated_halt",
+      "state_root": "sha256:d5249dd4fefe04f47129fc408a77e8aab53ae46937bfcd7a63152515bcdd755e"
+    },
+    {
+      "args_hash": "sha256:4729ef53c69cdaddff7799217ac0c2deba0eebaff2e021b285b0c8ddb317cdfd",
+      "name": "spaced_constraint_halt",
+      "state_root": "sha256:38d5c1fa2e5b9c862eb1db052923c41fc58398e0f46a0db42197690bd2c843b0"
+    },
+    {
+      "args_hash": "sha256:5936611fc6f113d03b000204a26369c1cd8e4bd4e75401bd7d785be539590643",
+      "name": "bare_pin_unpinned_halt",
+      "state_root": "sha256:9e95a545b5131622f91051a03dbcd222c5a22d0feb0adb6d8fdc1d0986613c10"
+    },
+    {
+      "args_hash": "sha256:ef9e6d81258bb11b503785c859d6ba13e189ee72000cbb4053387969d7a06068",
+      "name": "legacy_halt_undeclared_trailing_gap",
+      "state_root": "sha256:ec9fb5c861ec4f2b2fa7c65e961125cd4430b006de949d43c9378e49aa9162e2"
+    },
+    {
+      "chain_root": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+      "name": "chain_root_from_seed"
+    }
+  ],
+  "receipts": [
+    {
+      "name": "equals_mismatch_halt",
+      "reason_code": "SUPERSEDED_VALUE",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "env:DEPLOY_TARGET": "production"
+          },
+          "resource": "k8s://prod",
+          "tool": "deploy"
+        },
+        "action_binding": {
+          "args_hash": "sha256:da1672fe66ec505e1af2355c72132dde9fcf490d24a8d79a72fbb680f7032528",
+          "resource": "k8s://prod",
+          "tool": "deploy"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "env:DEPLOY_TARGET",
+            "entity": "env:DEPLOY_TARGET",
+            "rule": "equals",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "staging"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "env:DEPLOY_TARGET",
+          "current": "staging",
+          "entity": "env:DEPLOY_TARGET",
+          "proposed": "production",
+          "reason_code": "SUPERSEDED_VALUE",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:2b30e439e72218252410340b3b64274d66e8f291456046525e4731ba57b729ce",
+        "receipt_id": "golden-0000",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "6G-Y1ViRxxIuLEgZOQ41sm-YJaMeqyLXRo-E35p3HeNgANbvm8A2OEGEZW7PeZCKTvG50gfzHXL5oVj0T8xfAg"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:87cfbf4d81c346d385c9cf3d57729ba1d9898aa8135289f34960a5f412f964f9",
+      "signature": "6G-Y1ViRxxIuLEgZOQ41sm-YJaMeqyLXRo-E35p3HeNgANbvm8A2OEGEZW7PeZCKTvG50gfzHXL5oVj0T8xfAg",
+      "verdict": "HALT"
+    },
+    {
+      "name": "banned_entity_halt",
+      "reason_code": "BANNED_ENTITY",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "lib:boto3": "import"
+          },
+          "resource": "src/backup.py",
+          "tool": "write_file"
+        },
+        "action_binding": {
+          "args_hash": "sha256:70bacbbd3dbf6ccea5f20b7c16a7b030050ffc4701005ad13753a3b8449baaaf",
+          "resource": "src/backup.py",
+          "tool": "write_file"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "lib:boto3",
+            "entity": "lib:boto3",
+            "rule": "excludes",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "banned"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "lib:boto3",
+          "current": "banned",
+          "entity": "lib:boto3",
+          "proposed": "import",
+          "reason_code": "BANNED_ENTITY",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:470fbf85fe4b1a3e8a8b0468e73a68cc882b3cd74418e2eb3c8648033a7de4eb",
+        "receipt_id": "golden-0001",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "XfPiomZNQvb5tfh9kRiXpmw2wab9i9_kosZlhjs6k1RpcvkTVQARB7NVwC51y8Oc4i24G47atpIKbotFpMKLAg"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:02c698b9e27ddf84f29797cbeb652567be6096794601b04af1ce0a631ab3f95f",
+      "signature": "XfPiomZNQvb5tfh9kRiXpmw2wab9i9_kosZlhjs6k1RpcvkTVQARB7NVwC51y8Oc4i24G47atpIKbotFpMKLAg",
+      "verdict": "HALT"
+    },
+    {
+      "name": "constraint_violation_halt",
+      "reason_code": "CONSTRAINT_VIOLATION",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:numpy": "1.26.1"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:095c219155d0effca9b41777ef751a5f91008994f6df870d24f1499ac8b9a0cc",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:numpy",
+            "entity": "dep:numpy",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": ">=2.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "dep:numpy",
+          "current": ">=2.0",
+          "entity": "dep:numpy",
+          "proposed": "1.26.1",
+          "reason_code": "CONSTRAINT_VIOLATION",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:e4ecb7a68266a52065f87abb99892760a064c8928752956cc2c4776958c03298",
+        "receipt_id": "golden-0002",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "ujyP-VgbQtMk1kUEc2MjmF_lJvjtTqU_1SFXemVci86FXYQdgR_9UdUqMHd_1SDOf6VUR1la5mZxDryKzH4DCw"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:ed66ea0b98a73cfdb762456c64a84424062136a18c459876ae570a014aeacdfa",
+      "signature": "ujyP-VgbQtMk1kUEc2MjmF_lJvjtTqU_1SFXemVci86FXYQdgR_9UdUqMHd_1SDOf6VUR1la5mZxDryKzH4DCw",
+      "verdict": "HALT"
+    },
+    {
+      "name": "coherent_allow",
+      "reason_code": null,
+      "receipt": {
+        "action": {
+          "asserts": {
+            "env:DEPLOY_TARGET": "staging"
+          },
+          "resource": "k8s://staging",
+          "tool": "deploy"
+        },
+        "action_binding": {
+          "args_hash": "sha256:d601790b532f604f93c73f5a818da2f696a08df75a5755040ce37a715ee9eb18",
+          "resource": "k8s://staging",
+          "tool": "deploy"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "env:DEPLOY_TARGET",
+            "entity": "env:DEPLOY_TARGET",
+            "rule": "equals",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "staging"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": null,
+          "current": null,
+          "entity": null,
+          "proposed": null,
+          "reason_code": null,
+          "verdict": "ALLOW"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": "sha256:2b30e439e72218252410340b3b64274d66e8f291456046525e4731ba57b729ce",
+        "pre_state_root": "sha256:2b30e439e72218252410340b3b64274d66e8f291456046525e4731ba57b729ce",
+        "receipt_id": "golden-0003",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "apWAPOSl1RANsEpTJ6HOKROv143K0cvKF9pVTq7MjSqi7gxhrrXMzQYNoiWW53uk_SmER9oeoLnGeqLdiHlsAw"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:be4b93ec941a4cbc0e717851b7596a0914ddb3e2cb99a1c14654f4d898230627",
+      "signature": "apWAPOSl1RANsEpTJ6HOKROv143K0cvKF9pVTq7MjSqi7gxhrrXMzQYNoiWW53uk_SmER9oeoLnGeqLdiHlsAw",
+      "verdict": "ALLOW"
+    },
+    {
+      "name": "amber_belief_does_not_halt",
+      "reason_code": null,
+      "receipt": {
+        "action": {
+          "asserts": {
+            "ui.style": "brutalist"
+          },
+          "resource": "ui/theme",
+          "tool": "set_style"
+        },
+        "action_binding": {
+          "args_hash": "sha256:2d996ae393d67d33617324be2cda5ff459a2937799a605c1b6912623cc0114ed",
+          "resource": "ui/theme",
+          "tool": "set_style"
+        },
+        "beliefs": [
+          {
+            "belief_class": "BEST_EFFORT",
+            "belief_id": "ui.style",
+            "entity": "ui.style",
+            "rule": "equals",
+            "source_kind": "nl_extracted",
+            "status": "active",
+            "value": "minimalist"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": null,
+          "current": null,
+          "entity": null,
+          "proposed": null,
+          "reason_code": null,
+          "verdict": "ALLOW"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": "sha256:b2bb27fbbaec8c91239ccee40d0bd41872fb2abae46ae9ba34910a1fa195ce24",
+        "pre_state_root": "sha256:b2bb27fbbaec8c91239ccee40d0bd41872fb2abae46ae9ba34910a1fa195ce24",
+        "receipt_id": "golden-0004",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "mrYi9sn9ar4Y2StqRdeUfyiJfmYBCMuetBGcjuas-92pf-9HF3E9y48y1mVvbMkLFbAa5O8j_XYdl-YSnN_kDQ"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:f939944546118fff2574729f46619ad1284e4abff81f00ebe643683c73672c9c",
+      "signature": "mrYi9sn9ar4Y2StqRdeUfyiJfmYBCMuetBGcjuas-92pf-9HF3E9y48y1mVvbMkLFbAa5O8j_XYdl-YSnN_kDQ",
+      "verdict": "ALLOW"
+    },
+    {
+      "name": "superseded_belief_skipped",
+      "reason_code": null,
+      "receipt": {
+        "action": {
+          "asserts": {
+            "env:DEPLOY_TARGET": "production"
+          },
+          "resource": "k8s://prod",
+          "tool": "deploy"
+        },
+        "action_binding": {
+          "args_hash": "sha256:da1672fe66ec505e1af2355c72132dde9fcf490d24a8d79a72fbb680f7032528",
+          "resource": "k8s://prod",
+          "tool": "deploy"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "env:DEPLOY_TARGET",
+            "entity": "env:DEPLOY_TARGET",
+            "rule": "equals",
+            "source_kind": "deterministic",
+            "status": "superseded",
+            "value": "staging"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": null,
+          "current": null,
+          "entity": null,
+          "proposed": null,
+          "reason_code": null,
+          "verdict": "ALLOW"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": "sha256:94a64d90120a902c7f48ee7ef8c547b709a32727f9809bbe3182be31acf668e5",
+        "pre_state_root": "sha256:94a64d90120a902c7f48ee7ef8c547b709a32727f9809bbe3182be31acf668e5",
+        "receipt_id": "golden-0005",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "Fq94JEbo5T1h5VZy-nJXi-VVxzG9GYMQ4zKSYPiStR1CID4b7IZGuaLpnX-nCdYkn7tYZFpjL-WEyKJMGm1pCw"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:ba53420a2db4c4084e191095bfc3f38c4ca75305b6c22f9e87c861d4b81854da",
+      "signature": "Fq94JEbo5T1h5VZy-nJXi-VVxzG9GYMQ4zKSYPiStR1CID4b7IZGuaLpnX-nCdYkn7tYZFpjL-WEyKJMGm1pCw",
+      "verdict": "ALLOW"
+    },
+    {
+      "name": "unpinned_install_declared_gap",
+      "reason_code": null,
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:numpy": "unknown"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:fd777ed60799344cd51f56d22bb6e1ca406fca84ce302739eaef7868f088dd73",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:numpy",
+            "entity": "dep:numpy",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": ">=2.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ],
+          "unevaluated_constraints": [
+            {
+              "constraint": ">=2.0",
+              "entity": "dep:numpy",
+              "reason": "no version pinned in the action; the constraint was not evaluated"
+            }
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": null,
+          "current": null,
+          "entity": null,
+          "proposed": null,
+          "reason_code": null,
+          "verdict": "ALLOW"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": "sha256:e4ecb7a68266a52065f87abb99892760a064c8928752956cc2c4776958c03298",
+        "pre_state_root": "sha256:e4ecb7a68266a52065f87abb99892760a064c8928752956cc2c4776958c03298",
+        "receipt_id": "golden-0006",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "GWjsRyfsHjMVgpO6XhjaB-C95lmbrd3-IjQ1XwFUo5NdITQeJaBZqwX0T7YCTjrdpMjl7iYlJfqzOKca9jk2Bg"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:ea9980c0c6c60dfaf1b6ae7db1b58e0ef3ea1abb2c0ab4031082eaf18e63c7b7",
+      "signature": "GWjsRyfsHjMVgpO6XhjaB-C95lmbrd3-IjQ1XwFUo5NdITQeJaBZqwX0T7YCTjrdpMjl7iYlJfqzOKca9jk2Bg",
+      "verdict": "ALLOW"
+    },
+    {
+      "name": "neq_constraint_satisfied_allow",
+      "reason_code": null,
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:django": "4.1"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:6b5c052ad6e685336b082bb42572cceae808a9b9c9b563a68ee336355d040f21",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:django",
+            "entity": "dep:django",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "!=4.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": null,
+          "current": null,
+          "entity": null,
+          "proposed": null,
+          "reason_code": null,
+          "verdict": "ALLOW"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": "sha256:d5249dd4fefe04f47129fc408a77e8aab53ae46937bfcd7a63152515bcdd755e",
+        "pre_state_root": "sha256:d5249dd4fefe04f47129fc408a77e8aab53ae46937bfcd7a63152515bcdd755e",
+        "receipt_id": "golden-0007",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "kJHMEoM467TeuEGw7gfpuwAR9lMJTFCFk7LRsxsvW172NKgvfMMbEM4z1YI85GyFweUvSkTix_3neWjKwLwxBA"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:a727464e8c8b76592a0e36f18eae606c964efc639dd99892ee35728e8062891c",
+      "signature": "kJHMEoM467TeuEGw7gfpuwAR9lMJTFCFk7LRsxsvW172NKgvfMMbEM4z1YI85GyFweUvSkTix_3neWjKwLwxBA",
+      "verdict": "ALLOW"
+    },
+    {
+      "name": "neq_constraint_violated_halt",
+      "reason_code": "CONSTRAINT_VIOLATION",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:django": "4.0"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:334b9b52f041a790957ba4f748bad878911192e10b5336aca85f4f1a775f13c6",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:django",
+            "entity": "dep:django",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "!=4.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "dep:django",
+          "current": "!=4.0",
+          "entity": "dep:django",
+          "proposed": "4.0",
+          "reason_code": "CONSTRAINT_VIOLATION",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:d5249dd4fefe04f47129fc408a77e8aab53ae46937bfcd7a63152515bcdd755e",
+        "receipt_id": "golden-0008",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "bTi9h4wEeIzGGra3juJ3g0-SljwBUii1wxaagntuaTWzSvgjCsJVTMNr_Et-utLT0_XrcmhVQJ1yRz0C6om1Aw"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:ffe5f43dd1759995fd9af2815321503e7d0c4b8e3008e6d98359fb7b9a142596",
+      "signature": "bTi9h4wEeIzGGra3juJ3g0-SljwBUii1wxaagntuaTWzSvgjCsJVTMNr_Et-utLT0_XrcmhVQJ1yRz0C6om1Aw",
+      "verdict": "HALT"
+    },
+    {
+      "name": "spaced_constraint_halt",
+      "reason_code": "CONSTRAINT_VIOLATION",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:numpy": "1.9"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:4729ef53c69cdaddff7799217ac0c2deba0eebaff2e021b285b0c8ddb317cdfd",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:numpy",
+            "entity": "dep:numpy",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": ">= 2.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "dep:numpy",
+          "current": ">= 2.0",
+          "entity": "dep:numpy",
+          "proposed": "1.9",
+          "reason_code": "CONSTRAINT_VIOLATION",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:38d5c1fa2e5b9c862eb1db052923c41fc58398e0f46a0db42197690bd2c843b0",
+        "receipt_id": "golden-0009",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "N1Cz1VOpEnM4Wgbv5MgFuC8wk09ViVI5zm8xviqCxxJZftRBfj4j6catUe7WbEwXK-GSk2QEPgQm1-rskGs9BA"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:f897ae6f5bf700151bc89fd05ae924c7207e6d4eb02c0bb96d4db46e8faf376a",
+      "signature": "N1Cz1VOpEnM4Wgbv5MgFuC8wk09ViVI5zm8xviqCxxJZftRBfj4j6catUe7WbEwXK-GSk2QEPgQm1-rskGs9BA",
+      "verdict": "HALT"
+    },
+    {
+      "name": "bare_pin_unpinned_halt",
+      "reason_code": "CONSTRAINT_VIOLATION",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:pinned": "unknown"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:5936611fc6f113d03b000204a26369c1cd8e4bd4e75401bd7d785be539590643",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:pinned",
+            "entity": "dep:pinned",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "3.1"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "dep:pinned",
+          "current": "3.1",
+          "entity": "dep:pinned",
+          "proposed": "unknown",
+          "reason_code": "CONSTRAINT_VIOLATION",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:9e95a545b5131622f91051a03dbcd222c5a22d0feb0adb6d8fdc1d0986613c10",
+        "receipt_id": "golden-0010",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "py3ZC8JTiYTSwedVrrKCs9cBWLM4njNNGxGtvvKWw_Lap49b12Mbv0rEr-1IorLGNWOTJ7pImsHm1xOEpoDrDg"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:28975f3f778003efca1d7b3195b8451f6ddb3b95028b463fbd991ef180b4d3b0",
+      "signature": "py3ZC8JTiYTSwedVrrKCs9cBWLM4njNNGxGtvvKWw_Lap49b12Mbv0rEr-1IorLGNWOTJ7pImsHm1xOEpoDrDg",
+      "verdict": "HALT"
+    },
+    {
+      "name": "legacy_halt_undeclared_trailing_gap",
+      "reason_code": "BANNED_ENTITY",
+      "receipt": {
+        "action": {
+          "asserts": {
+            "dep:trailing": "unknown",
+            "lib:legacybanned": "import"
+          },
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "action_binding": {
+          "args_hash": "sha256:ef9e6d81258bb11b503785c859d6ba13e189ee72000cbb4053387969d7a06068",
+          "resource": "requirements.txt",
+          "tool": "pip_install"
+        },
+        "beliefs": [
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "lib:legacybanned",
+            "entity": "lib:legacybanned",
+            "rule": "excludes",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": "banned"
+          },
+          {
+            "belief_class": "CERTIFIED",
+            "belief_id": "dep:trailing",
+            "entity": "dep:trailing",
+            "rule": "satisfies",
+            "source_kind": "deterministic",
+            "status": "active",
+            "value": ">=2.0"
+          }
+        ],
+        "chain": {
+          "chain_root_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "prev_receipt_hash": "sha256:5a7b329ae3b15e4f60fabe46916024fccfa2fceb26a1067cc1cf47d8e52bb36e",
+          "sequence_number": 0
+        },
+        "coverage": {
+          "certified_modules": [
+            "typed-config"
+          ],
+          "exclusions": [
+            "nl_extraction"
+          ]
+        },
+        "created_at": "2026-01-01T00:00:00Z",
+        "decision": {
+          "conflicting_belief_id": "lib:legacybanned",
+          "current": "banned",
+          "entity": "lib:legacybanned",
+          "proposed": "import",
+          "reason_code": "BANNED_ENTITY",
+          "verdict": "HALT"
+        },
+        "key_tier": "ephemeral",
+        "operator_version": "sagrada-preflight/0.1",
+        "post_state_root": null,
+        "pre_state_root": "sha256:ec9fb5c861ec4f2b2fa7c65e961125cd4430b006de949d43c9378e49aa9162e2",
+        "receipt_id": "golden-0011",
+        "schema_version": "action-receipt/v0",
+        "signature": {
+          "algorithm": "ed25519",
+          "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+          "signature": "UMgYBIfzKGJrvP-uF3-GrtprLsTN9aIPfa-UzVJ20KLHarUCmJG2R9Q-u--vYuFYdjwHUW63gWHg01f8hDX_BQ"
+        },
+        "verification_tier": "local",
+        "witnesses": []
+      },
+      "receipt_hash": "sha256:313ff86b0abe747c2ad4c9f0ec8dbc6bb3a3d9bb3b8b2d4e91f4362e12d32418",
+      "signature": "UMgYBIfzKGJrvP-uF3-GrtprLsTN9aIPfa-UzVJ20KLHarUCmJG2R9Q-u--vYuFYdjwHUW63gWHg01f8hDX_BQ",
+      "verdict": "HALT"
+    }
+  ],
+  "schema_version": "action-receipt/v0",
+  "spec": "open-action-receipt"
+}

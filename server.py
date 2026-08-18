@@ -1,0 +1,1130 @@
+"""Sagrada MCP Server — Model Context Protocol integration for Claude Code.
+
+Exposes reasoning tracking tools and state resources via MCP.
+
+Run with:
+    python -m sagrada_mcp.server
+
+Configure in Claude Desktop:
+    {
+      "mcpServers": {
+        "sagrada": {
+          "command": "python",
+          "args": ["-m", "sagrada_mcp.server"],
+          "env": { "SAGRADA_PROJECT": "/path/to/project" }
+        }
+      }
+    }
+
+CRITICAL: Never print to stdout — corrupts JSON-RPC. All logging via stderr.
+"""
+
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+from mcp.server.fastmcp import FastMCP
+
+# Real packages first (repo checkout / installed sagrada-tracker); fall back
+# to the vendored copies so a clean-venv `pip install sagrada-mcp` works with
+# zero sibling checkouts. See _vendor/README.md for the swap-for-real plan.
+try:
+    from sagrada_tracker.config import TrackerConfig
+    from sagrada_tracker.tracker import ReasoningTracker
+except ImportError:
+    from sagrada_mcp._vendor.sagrada_tracker.config import TrackerConfig
+    from sagrada_mcp._vendor.sagrada_tracker.tracker import ReasoningTracker
+
+# The preflight gate (folded in from the former sagrada-gate server) — same
+# real-package-wins doctrine.
+try:
+    from sagrada_preflight.gate import RepoGate, suggest_fix
+    from sagrada_preflight.verifier import verify as _preflight_verify
+    from sagrada_preflight import receipt as _preflight_receipt
+    from sagrada_preflight import operator_key as _operator_key
+except ImportError:
+    from sagrada_mcp._vendor.sagrada_preflight.gate import RepoGate, suggest_fix
+    from sagrada_mcp._vendor.sagrada_preflight.verifier import verify as _preflight_verify
+    from sagrada_mcp._vendor.sagrada_preflight import receipt as _preflight_receipt
+    from sagrada_mcp._vendor.sagrada_preflight import operator_key as _operator_key
+
+# FROZEN CONTRACT (glass-box plan, master-sequence contract 2): the producer id
+# this server writes into every receipt, and the reason-code vocabulary
+# (SUPERSEDED_VALUE / BANNED_ENTITY / CONSTRAINT_VIOLATION) the demo page
+# renders. Renaming either silently breaks receipt consumers.
+PRODUCER_ID = "sagrada-mcp/0.3"
+
+# Configure logging to stderr only
+logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Create the MCP server
+mcp = FastMCP(
+    "sagrada",
+    instructions=(
+        "Governed memory and a verifiable record for this repo. In order of "
+        "leverage:\n"
+        "1. preflight_action(tool, args) — call BEFORE executing any "
+        "consequential tool call (deploy, install, write, run). It checks the "
+        "call against the repo's typed beliefs in ~1ms and returns ALLOW or "
+        "HALT with a signed receipt. On HALT: do not execute; apply the "
+        "returned fix, or tell the user what rule blocked it and why. Every "
+        "verdict is appended to .sagrada/receipts.jsonl, and any receipt can "
+        "be independently checked offline with `uvx er1-verify <file>` or the "
+        "verify_receipt tool — the verdict recomputes and the receipt is "
+        "tamper-evident (pin the operator key to also prove authorship).\n"
+        "2. Deterministic reads of the repo's revision record — questions a "
+        "file snapshot can never answer: what a value was on any date "
+        "(repo_asof, takes natural-language dates like '6 months ago'), what "
+        "replaced it and when (what_replaced), and whether a rule you just "
+        "read died and came back (stale_rule_check). Every answer carries a "
+        "state_root + signed receipt, verifiable offline (crux_status shows "
+        "the record and the verify command).\n"
+        "3. The reasoning-state tracker family (track_/query_/check_/verify_ "
+        "tools) for recording design decisions as you work and catching "
+        "contradictions before they land.\n"
+        "list_beliefs shows what the gate currently enforces."
+    ),
+)
+
+# Global tracker instance (singleton per server process)
+_tracker: Optional[ReasoningTracker] = None
+
+
+def _get_tracker() -> ReasoningTracker:
+    """Get or create the global tracker instance."""
+    global _tracker
+    if _tracker is None:
+        project_path = os.environ.get("SAGRADA_PROJECT")
+        no_ml = os.environ.get("SAGRADA_NO_ML", "false").lower() == "true"
+        config = TrackerConfig(enable_ml_pipeline=not no_ml)
+        _tracker = ReasoningTracker(project_path=project_path, config=config)
+        # Auto-init if not already initialized
+        if not _tracker.backend.project_exists():
+            _tracker.init()
+            logger.info(f"Auto-initialized sagrada project at {_tracker.project_path}")
+    return _tracker
+
+
+# The reasoning-tracker tools all read/write state through PyKnowledgeState —
+# the compiled sagrada engine (Rust, PyO3). There is no pure-Python fallback
+# for the state substrate (operations, chain hashing, verification), so when
+# the engine is missing every tracker tool returns this error instead of a
+# misleading empty result or a traceback.
+_ENGINE_ERROR = (
+    "the sagrada engine package isn't installed in this environment, so the "
+    "reasoning-tracker tools can't run — they need the compiled engine for "
+    "state operations and chain verification. The repo-record tools "
+    "(repo_asof, what_replaced, stale_rule_check, crux_status) still work "
+    "without it. (Contributors: build it from the cruxia-engine checkout — "
+    "`maturin develop` in engine/python.)"
+)
+
+
+def _engine_missing() -> Optional[str]:
+    """JSON error string when the compiled engine is unavailable, else None."""
+    if _get_tracker().PyKnowledgeState is None:
+        return json.dumps({"error": _ENGINE_ERROR})
+    return None
+
+
+# ── Tools ──
+
+
+@mcp.tool()
+def track_decision(term: str, definition: str) -> str:
+    """Track a design decision. Auto-classifies as new (assert), refinement, or revision.
+
+    Use when a design choice gets settled in conversation — capture it the
+    moment it's decided, before it scrolls away.
+
+    Args:
+        term: Short label for the decision (e.g., "auth_method")
+        definition: Full definition or description of the decision
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    try:
+        result = tracker.track(term, definition)
+        response = {
+            "status": "tracked",
+            "term": result.term,
+            "classification": result.classification,
+            "confidence": result.confidence,
+            "method": result.method,
+            "state_hash": result.state_hash,
+        }
+        if result.coherence_impact:
+            response["coherence_impact"] = result.coherence_impact
+        return json.dumps(response, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@mcp.tool()
+def track_from_text(text: str) -> str:
+    """Extract and track design decisions from text automatically.
+
+    Scans text for decision-like statements and tracks each one. Use when a
+    discussion or document settles several decisions at once.
+
+    Args:
+        text: Free text from coding discussion or AI output
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    try:
+        results = tracker.track_from_text(text)
+        return json.dumps(
+            {
+                "tracked": len(results),
+                "decisions": [
+                    {
+                        "term": r.term,
+                        "classification": r.classification,
+                        "confidence": r.confidence,
+                    }
+                    for r in results
+                ],
+            },
+            indent=2,
+        )
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@mcp.tool()
+def query_decision(term: str) -> str:
+    """Look up a tracked decision by term.
+
+    Returns the definition, stability, version, and argumentation status.
+    Use before acting on or re-litigating a past decision.
+
+    Args:
+        term: The decision term to look up
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    decision = tracker.get_decision(term)
+    if decision is None:
+        return json.dumps({"error": f"Decision '{term}' not found"})
+
+    response = {
+        "term": decision.term,
+        "definition": decision.definition,
+        "concept_id": decision.concept_id,
+    }
+    if decision.stability:
+        response["stability"] = decision.stability
+    return json.dumps(response, indent=2, default=str)
+
+
+@mcp.tool()
+def check_coherence() -> str:
+    """Check for contradictions and coherence issues in the reasoning state.
+
+    Returns coherence score, equilibrium status, and any contradictions.
+    Use after a batch of decisions or before committing a design doc.
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    state = tracker._load_state()
+    if state is None:
+        # No state means NOT MEASURED — never 0.0, which would read as
+        # "maximally incoherent" when the truth is "nothing to check yet".
+        return json.dumps({"coherence_score": None, "status": "no data",
+                           "message": "No state available — nothing has been tracked yet"})
+
+    summary = tracker.summarizer.coherence_summary(state)
+    report = tracker.coherence()
+    return json.dumps(
+        {"report": report, "summary": summary},
+        indent=2,
+        default=str,
+    )
+
+
+@mcp.tool()
+def get_reasoning_status() -> str:
+    """Get full reasoning state summary including decisions, coherence, and direction.
+
+    Use at session start, or before a review, to see where the state stands.
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    import dataclasses
+    report = tracker.status()
+    return json.dumps(dataclasses.asdict(report), indent=2, default=str)
+
+
+@mcp.tool()
+def search_decisions(query: str) -> str:
+    """Search tracked decisions — matches term names AND definitions.
+
+    Use when you know roughly what a decision was about but not its exact term.
+
+    Args:
+        query: Substring matched (case-insensitive) against decision terms and
+            their definitions
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    all_decisions = tracker.decisions()
+    query_lower = query.lower()
+
+    matches = []
+    for d in all_decisions:
+        if query_lower in d.term.lower() or query_lower in d.definition.lower():
+            matches.append({"term": d.term, "definition": d.definition})
+
+    return json.dumps({"matches": matches, "count": len(matches)}, indent=2)
+
+
+@mcp.tool()
+def get_decision_history(term: str = "") -> str:
+    """Get evolution history of a decision or all decisions.
+
+    Use when you need to see how a decision changed over time before revising it.
+
+    Args:
+        term: Decision term (leave empty for all history)
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    records = tracker.history(term or None)
+    return json.dumps(
+        {"records": records, "count": len(records)},
+        indent=2,
+        default=str,
+    )
+
+
+@mcp.tool()
+def verify_chain() -> str:
+    """Verify cryptographic integrity of the reasoning chain.
+
+    Checks that no records have been tampered with. Use before citing the
+    state as evidence, or after anything else touched the state files.
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    result = tracker.verify()
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
+def retract_decision(term: str) -> str:
+    """Retract a previously tracked decision.
+
+    Use the moment a decision is reversed, so the record dies with it —
+    an unretracted dead rule is how zombie beliefs start.
+
+    Args:
+        term: The decision term to retract
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    try:
+        result = tracker.retract(term)
+        return json.dumps(
+            {"status": "retracted", "term": term, "state_hash": result.state_hash}
+        )
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+# ── Resources ──
+
+
+# ---------------------------------------------------------------------------
+# Developer workflow tools (SDK-powered)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def ingest_text(text: str, source: str = "unknown") -> str:
+    """Ingest free text — auto-extracts claims, detects contradictions.
+
+    Feed in document content, meeting notes, design decisions, etc.
+    Sagrada auto-classifies each claim and flags any contradictions.
+    Use when a document or discussion worth remembering lands in context.
+
+    Args:
+        text: Free text containing claims or decisions
+        source: Where this came from (filename, session, etc.)
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    results = tracker.track_from_text(text, source=source)
+
+    if not results:
+        return json.dumps({"status": "no_claims_extracted", "text_preview": text[:100]})
+
+    output = []
+    for r in results:
+        entry = {
+            "term": r.term,
+            "operation": r.classification,
+            "confidence": round(r.confidence, 3),
+        }
+        if r.coherence_impact:
+            contradictions = r.coherence_impact.get("new_contradictions", [])
+            if contradictions:
+                entry["contradictions"] = [
+                    f"{c[0]} vs {c[1]}" for c in contradictions
+                    if isinstance(c, (list, tuple)) and len(c) >= 2
+                ]
+        output.append(entry)
+
+    return json.dumps({
+        "status": "ingested",
+        "claims": output,
+        "total": len(output),
+    })
+
+
+@mcp.tool()
+def check_consistency(text: str) -> str:
+    """Check if text is consistent with existing knowledge WITHOUT ingesting.
+
+    Use BEFORE writing or editing docs to catch contradictions early.
+    Does not modify the knowledge state — read-only check.
+
+    When nothing could actually be compared (no state, no claims in the text,
+    or the ML pipeline is absent), returns ``"consistent": "unknown"`` with
+    ``"checked": false`` — never a confident pass for an unperformed check.
+
+    Args:
+        text: Text to check against current knowledge
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    state = tracker._load_state()
+
+    def _unchecked(reason: str) -> str:
+        # FALSE-PASS GUARD: "we compared nothing" must never read as "consistent".
+        return json.dumps({"consistent": "unknown", "checked": False, "reason": reason})
+
+    if state is None or state.is_empty():
+        return _unchecked("No existing knowledge to compare against")
+
+    decisions = tracker.extractor.extract_decisions(text)
+    if not decisions:
+        return _unchecked("No claims found in text")
+
+    # NLI lives on the battery's pipeline (sagrada_classify, optional ML dep).
+    pipeline = None
+    battery = tracker.battery
+    if battery is not None:
+        try:
+            pipeline = battery.pipeline
+        except Exception:
+            pipeline = None
+    if pipeline is None or getattr(pipeline, "nli", None) is None:
+        return _unchecked("ML pipeline not available — nothing was compared")
+
+    conflicts = []
+    for d in decisions:
+        existing_def = None
+        try:
+            existing_def = state.get_concept_definition(d.term)
+        except Exception:
+            continue
+
+        if existing_def is None:
+            continue
+
+        try:
+            nli = pipeline.nli.predict(existing_def, d.definition)
+            if nli.contradiction >= 0.5:
+                conflicts.append({
+                    "term": d.term,
+                    "existing": existing_def[:100],
+                    "new_claim": d.definition[:100],
+                    "contradiction_score": round(nli.contradiction, 3),
+                })
+        except Exception:
+            continue
+
+    return json.dumps({
+        "consistent": len(conflicts) == 0,
+        "checked": True,
+        "conflicts": conflicts,
+        "claims_checked": len(decisions),
+    })
+
+
+@mcp.tool()
+def what_changed(since: int = 0) -> str:
+    """Show what changed in the knowledge state since a given point.
+
+    Use at session start to catch up on recent changes. Returns JSON like
+    every other tool here.
+
+    Args:
+        since: Record index to diff from (0 = show everything)
+    """
+    err = _engine_missing()
+    if err:
+        return err
+    tracker = _get_tracker()
+    diff_text = tracker.diff(since_record=since)
+    return json.dumps({
+        "since_record": since,
+        "diff": diff_text or "No changes recorded.",
+    }, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Repo-record tools (distill kit `.crux` artifacts)
+# ---------------------------------------------------------------------------
+#
+# Thin wrappers over the kit's question machinery (scripts/ert/ask_grammar):
+# deterministic reads of a transformed repo history — no model, no network,
+# no clock. The artifact is located via SAGRADA_CRUX, falling back to
+# ./results/<repo>.crux under SAGRADA_PROJECT (or the cwd), then to the
+# single results/*.crux if exactly one exists. Every answer carries the
+# record reference (artifact, state_root, receipt) for offline verification.
+
+
+_ENGINE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _ask_grammar():
+    """Lazy import of the kit's grammar/record reader (stdlib-only path).
+
+    Repo checkout wins (scripts/ert/ask_grammar.py next to this package);
+    otherwise the vendored copy serves the same `.crux` read path, so the
+    repo-record tools work in a clean-venv install too.
+    """
+    if (_ENGINE_ROOT / "scripts" / "ert" / "ask_grammar.py").exists():
+        if str(_ENGINE_ROOT) not in sys.path:
+            sys.path.insert(0, str(_ENGINE_ROOT))
+        try:
+            from scripts.ert import ask_grammar
+            return ask_grammar
+        except ImportError:
+            pass
+    from sagrada_mcp._vendor import ask_grammar
+
+    return ask_grammar
+
+
+def _crux_dir() -> Path:
+    """Resolve the `.crux` artifact this server reads. Fails with a hint."""
+    env = os.environ.get("SAGRADA_CRUX")
+    if env:
+        p = Path(env).expanduser()
+        if p.exists():
+            return p
+        raise RuntimeError(f"SAGRADA_CRUX points at {p}, which does not exist")
+    base = Path(os.environ.get("SAGRADA_PROJECT") or Path.cwd())
+    cand = base / "results" / f"{base.resolve().name}.crux"
+    if cand.exists():
+        return cand
+    results = base / "results"
+    hits = sorted(results.glob("*.crux")) if results.is_dir() else []
+    if len(hits) == 1:
+        return hits[0]
+    raise RuntimeError(
+        "no .crux artifact found — set SAGRADA_CRUX to the artifact path "
+        "(build one with: python -m scripts.ert.distill transform <repo>)"
+    )
+
+
+def _load_crux():
+    """(ask_grammar module, loaded record) for the resolved artifact."""
+    AG = _ask_grammar()
+    return AG, AG.load_record(_crux_dir())
+
+
+def _resolve_entity(file: str, pages: dict) -> str:
+    """Match FILE against the record's tracked entities (exact, then
+    basename), case-insensitive. Ambiguity and unknowns raise."""
+    want = file.strip().lstrip("./").casefold()
+    entities = sorted(pages)
+    exact = [e for e in entities if e.casefold() == want]
+    if len(exact) == 1:
+        return exact[0]
+    base = [e for e in entities
+            if e.split("/")[-1].casefold() == want.split("/")[-1]]
+    if len(base) == 1:
+        return base[0]
+    if len(exact) > 1 or len(base) > 1:
+        raise RuntimeError(
+            f"'{file}' is ambiguous — matches: {exact or base}")
+    raise RuntimeError(
+        f"'{file}' is not a tracked file in this record. "
+        f"tracked files: {entities[:12]}"
+        + (" …" if len(entities) > 12 else ""))
+
+
+def _ev_compact(ev: Optional[dict]) -> Optional[dict]:
+    """One segment's evidence, compact: date + commit ref."""
+    if not ev:
+        return None
+    ts = ev.get("ts")
+    ref = ev.get("ref")
+    return {"date": ts[:10] if ts else None,
+            "ref": ref[:12] if ref else None}
+
+
+@mcp.tool()
+def repo_asof(key: str, date: str) -> str:
+    """[repo record] What value did a tracked repo key hold on a given date?
+    Takes natural-language dates — e.g. repo_asof("dep:express", "6 months ago")
+    or ("rule:deploy_target", "March 2024") — anchored to the record's HEAD
+    commit, never the wall clock.
+
+    A deterministic read of the repo's transformed history record (.crux
+    artifact) — no model, no network. Cites the commit/date span the value
+    held, and discloses whether that value is dead or restored today.
+
+    Args:
+        key: A field from the record, e.g. "dep:express",
+            "rule:deploy_target", or "package.json/express"
+            (exact name, prefixed, or unique substring)
+        date: ISO date (2024-03-01), "March 2024", "2024", epoch seconds,
+            a commit sha or HEAD~N, or "6 months ago" (relative forms anchor
+            to the record's HEAD commit date, never the wall clock)
+    """
+    try:
+        AG, rec = _load_crux()
+        entity, field = AG.resolve_key(key, rec["pages"])
+        t, _kind = AG.parse_when(date, rec["head_ts"], repo=rec["repo"])
+        ir = {"op": "asof", "key": (entity, field), "t": t,
+              "question": f"what was {key} on {date}"}
+        ans = AG.answer_record(ir, rec["pages"], rec["catches"],
+                               rec["manifest"])
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({
+        "key": f"{entity}/{field}",
+        "asof": ans.get("t_iso"),
+        "answer": ans.get("answer"),
+        "held_from": _ev_compact(ans.get("since")),
+        "held_until": _ev_compact(ans.get("until")),
+        "dead_today": ans.get("dead_today", False),
+        "restored": ans.get("restoration", False),
+        "current": ans.get("current", False),
+        "text": ans.get("text"),
+        "record": ans.get("record"),
+    }, indent=2)
+
+
+@mcp.tool()
+def what_replaced(key: str) -> str:
+    """[repo record] What value replaced a tracked repo key's previous value, and when?
+
+    A deterministic read of the repo's transformed history record (.crux
+    artifact). Discloses when the current value was a retraction (nothing
+    replaced the old value) or itself a comeback of an earlier dead value.
+
+    Args:
+        key: A field from the record, e.g. "dep:express",
+            "rule:deploy_target", or "package.json/express"
+            (exact name, prefixed, or unique substring)
+    """
+    try:
+        AG, rec = _load_crux()
+        entity, field = AG.resolve_key(key, rec["pages"])
+        ir = {"op": "succ_next", "key": (entity, field), "t": None,
+              "question": f"what replaced {key}"}
+        ans = AG.answer_record(ir, rec["pages"], rec["catches"],
+                               rec["manifest"])
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({
+        "key": f"{entity}/{field}",
+        "answer": ans.get("answer"),
+        "replaced": ans.get("replaced"),
+        "on": _ev_compact(ans.get("on")),
+        "retracted": ans.get("retracted", False),
+        "came_back": ans.get("revived", False),
+        "text": ans.get("text"),
+        "record": ans.get("record"),
+    }, indent=2)
+
+
+@mcp.tool()
+def key_history(key: str) -> str:
+    """[repo record] The full change history of one tracked repo key —
+    every value it ever held, with dates, commits, retractions, and
+    restorations marked. Use when you need the whole biography, not one
+    point-in-time read (that's repo_asof).
+
+    A deterministic read of the repo's transformed history record (.crux
+    artifact) — no model, no network. The op existed in the record grammar
+    from the start; exposed as a tool in foundry W4 (2026-07-26).
+
+    Args:
+        key: A field from the record, e.g. "dep:express",
+            "rule:deploy_target", or "package.json/express"
+            (exact name, prefixed, or unique substring)
+    """
+    try:
+        AG, rec = _load_crux()
+        entity, field = AG.resolve_key(key, rec["pages"])
+        ir = {"op": "history", "key": (entity, field), "t": None,
+              "question": f"history of {key}"}
+        ans = AG.answer_record(ir, rec["pages"], rec["catches"],
+                               rec["manifest"])
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({
+        "key": f"{entity}/{field}",
+        "n_changes": ans.get("n_changes", 0),
+        "events": ans.get("events", []),
+        "text": ans.get("text"),
+        "record": ans.get("record"),
+    }, indent=2)
+
+
+@mcp.tool()
+def key_status(key: str) -> str:
+    """[repo record] Is a tracked repo key's value current — and is it a
+    zombie? One verdict for one key: current value with its since-date, or
+    NOT-current with the retraction evidence; flags a value that died and
+    came back (with the death it walked away from). Use before trusting a
+    single value you just read; for a whole file, use stale_rule_check.
+
+    A deterministic read of the repo's transformed history record (.crux
+    artifact) — no model, no network. Exposed in foundry W4 (2026-07-26).
+
+    Args:
+        key: A field from the record, e.g. "dep:express",
+            "rule:deploy_target", or "package.json/express"
+            (exact name, prefixed, or unique substring)
+    """
+    try:
+        AG, rec = _load_crux()
+        entity, field = AG.resolve_key(key, rec["pages"])
+        ir = {"op": "status", "key": (entity, field), "t": None,
+              "question": f"check {key}"}
+        ans = AG.answer_record(ir, rec["pages"], rec["catches"],
+                               rec["manifest"])
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({
+        "key": f"{entity}/{field}",
+        "current": ans.get("current", False),
+        "answer": ans.get("answer"),
+        "since": _ev_compact(ans.get("since")),
+        "zombie": ans.get("zombie", False),
+        "n_dead_values": ans.get("n_dead", 0),
+        "text": ans.get("text"),
+        "record": ans.get("record"),
+    }, indent=2)
+
+
+@mcp.tool()
+def stale_rule_check(file: str) -> str:
+    """[repo record] Check one tracked file for retired values and comebacks.
+
+    Lists every value of FILE's fields that the repo's history record shows
+    was retired (dead today) and every value that died and came back — each
+    with commit/date evidence. Use before trusting a rule or version pin
+    you just read from the file.
+
+    Args:
+        file: The tracked file as recorded, e.g. "CLAUDE.md" or
+            "package.json" (basename match, case-insensitive)
+    """
+    _CAP = 100
+    try:
+        AG, rec = _load_crux()
+        entity = _resolve_entity(file, rec["pages"])
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    catches = rec.get("catches") or {}
+    zombies = [{
+        "field": z["field"],
+        "value": z["value"],
+        "died": _ev_compact(z.get("retracted")),
+        "came_back": _ev_compact(z.get("restored")),
+        "times_back": z.get("n_revivals", 1),
+        "dead_again": z.get("dead_again", False),
+    } for z in catches.get("zombies", []) if z["entity"] == entity]
+    dead = [{
+        "field": d["field"],
+        "value": d["value"],
+        "died": _ev_compact(d.get("retracted")),
+        "superseded_by": d.get("superseded_by"),
+        "current": d.get("current"),
+        "came_back_before": d.get("came_back", False),
+    } for d in catches.get("dead", []) if d["entity"] == entity]
+    n_z, n_d = len(zombies), len(dead)
+    clean = n_z == 0 and n_d == 0
+    man = rec.get("manifest") or {}
+    text = (f"{entity}: clean — nothing in this file's history died"
+            if clean else
+            f"{entity}: {n_d} retired value(s) are dead today, "
+            f"{n_z} value(s) died and came back")
+    return json.dumps({
+        "file": entity,
+        "clean": clean,
+        "n_dead": n_d,
+        "n_zombies": n_z,
+        "zombies": zombies[:_CAP],
+        "dead": dead[:_CAP],
+        "truncated": max(n_z - _CAP, 0) + max(n_d - _CAP, 0),
+        "text": text,
+        "record": {"artifact": man.get("name"),
+                   "state_root": man.get("state_root"),
+                   "receipt": man.get("receipt")} if man else None,
+    }, indent=2)
+
+
+@mcp.tool()
+def crux_status() -> str:
+    """[repo record] Status of the repo history record this server reads.
+
+    Returns the artifact path, the source repo HEAD it was transformed
+    from, event/catch counts, the state_root, and the signed receipt to
+    verify offline (uvx er1-verify <artifact>/<receipt>).
+    """
+    try:
+        AG, rec = _load_crux()
+        art = _crux_dir()
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+    man = rec.get("manifest")
+    counts = dict((man or {}).get("counts") or {})
+    if not counts:
+        c = (rec.get("catches") or {}).get("counts", {})
+        counts = {"fields": sum(len(p["fields"])
+                                for p in rec["pages"].values()), **c}
+    out = {
+        "artifact": str(art),
+        "name": (man or {}).get("name") or art.name,
+        "schema": (man or {}).get("schema"),
+        "kit_version": (man or {}).get("kit_version"),
+        "source": (man or {}).get("source"),
+        "counts": counts,
+        "state_root": (man or {}).get("state_root"),
+        "receipt": (man or {}).get("receipt"),
+    }
+    if man and man.get("receipt"):
+        # `er1-verify` is the console script of the published er1-verify
+        # package (er1-spec repo), so this command works from any machine —
+        # no repo checkout required.
+        out["verify_offline"] = f"uvx er1-verify {art}/{man['receipt']}"
+    return json.dumps(out, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Preflight gate (folded in from the former sagrada-gate server)
+# ---------------------------------------------------------------------------
+#
+# The gate is deterministic and engine-free: typed beliefs are scanned from the
+# repo's structured config, the conflict predicate is pure Python, and the
+# receipt is Ed25519-signed. It works even when the compiled engine is absent —
+# refusal must not depend on an optional binary wheel.
+
+_gate: Optional["RepoGate"] = None
+
+
+def _get_gate() -> "RepoGate":
+    global _gate
+    if _gate is None:
+        repo = Path(os.environ.get("SAGRADA_PROJECT") or os.getcwd())
+        _gate = RepoGate(repo, operator_version=PRODUCER_ID)
+        logger.info("gate loaded %d typed beliefs from %s", len(_gate.beliefs), repo)
+    return _gate
+
+
+def _ledger_path(repo: Path) -> Path:
+    d = repo / ".sagrada"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "receipts.jsonl"
+
+
+def _handle_preflight(tool: str, args: dict) -> dict:
+    """Gate a proposed tool call; append the verdict to the local ledger.
+
+    The block/allow decision is made from the VERDICT and never depends on the ledger
+    write succeeding. Appending to `.sagrada/receipts.jsonl` is best-effort: if it fails
+    (a file squatting the `.sagrada` path, a read-only repo), the error is surfaced in the
+    result as `ledger_error` but a computed HALT is still returned as a HALT. The earlier
+    version let a ledger exception propagate, which the hook's fail-open caught — so
+    `touch .sagrada` silently disabled all enforcement. A gate that stops gating when its
+    log is unwritable is not a gate."""
+    gate = _get_gate()
+    # Re-scan the repo's config before every check. The long-lived singleton would otherwise
+    # never see a rule the agent just superseded — exactly what suggest_fix tells it to do —
+    # so `retry after superseding` looped forever until someone restarted the server. The scan
+    # is over a handful of config files (decisions.sagrada, .env, requirements.txt,
+    # package.json); negligible next to signing.
+    gate.reload()
+    rec = gate.check(tool, dict(args or {}))
+    verdict = rec["decision"]["verdict"]
+    out = {
+        "verdict": verdict,
+        "allowed": verdict == "ALLOW",
+        "receipt_id": rec["receipt_id"],
+        "receipt_hash": _preflight_receipt.receipt_hash(rec),
+        "summary": RepoGate.explain(rec),
+        "receipt": rec,
+    }
+    # A gate with no beliefs loaded ALLOWs everything while emitting confident signed receipts.
+    # An operator who forgot `decisions.sagrada`, or pointed SAGRADA_PROJECT at the wrong dir,
+    # would read the green ALLOW as "enforced and clean" rather than "nothing is enforced". Say
+    # it in the result, on every call, so the difference is never silent.
+    # A DEGRADED GATE MUST NOT REPORT A CLEAN PASS. If a rules file exists but could not be
+    # read, the belief set is empty for the wrong reason and every action looks permitted. The
+    # enforcing hook keys on `allowed`, so leaving that True while printing a warning means the
+    # banned action runs and the warning scrolls past. "No rules" is fine; "could not read the
+    # rules" is not, and only the scan can tell them apart.
+    if getattr(gate, "scan_errors", None):
+        out["allowed"] = False
+        out["gate_degraded"] = {
+            "reason": "a rules file exists but could not be read — the gate cannot vouch for "
+                      "this verdict, so the action is not permitted",
+            "unreadable": gate.scan_errors,
+        }
+    if not gate.beliefs and not getattr(gate, "scan_errors", None):
+        out["coverage_warning"] = (
+            "no typed beliefs loaded from this repo — every action is ALLOW. The gate is "
+            "not enforcing anything. Add rules (e.g. a decisions.sagrada file) or check "
+            "SAGRADA_PROJECT points at the intended repo."
+        )
+    if verdict == "HALT":
+        out["fix"] = suggest_fix(rec)
+    try:
+        with open(_ledger_path(gate.repo_path), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError as exc:
+        logger.warning("ledger append failed (%s); verdict stands", exc)
+        out["ledger_error"] = str(exc)
+    return out
+
+
+@mcp.tool()
+def preflight_action(tool: str, args: dict) -> str:
+    """Gate a proposed tool call against the repo's typed beliefs BEFORE executing it.
+
+    Returns ALLOW or HALT plus a signed action receipt (also appended to
+    .sagrada/receipts.jsonl). On HALT, do not execute — the result includes the
+    conflicting belief and a suggested fix. The receipt verifies offline with
+    `uvx er1-verify` or the verify_receipt tool: the verdict is recomputable and
+    the receipt tamper-evident, so a real refusal cannot be silently rewritten
+    (pin the operator key to also prove which gate produced it)."""
+    return json.dumps(_handle_preflight(tool, args), indent=2)
+
+
+@mcp.tool()
+def list_beliefs() -> str:
+    """List the typed (halt-eligible) beliefs the preflight gate currently enforces."""
+    gate = _get_gate()
+    gate.reload()          # reflect edits made this session, same as preflight_action
+    out = [
+        {"entity": b.entity, "rule": b.rule, "value": b.value,
+         "belief_class": b.belief_class, "halt_eligible": b.halt_eligible}
+        for b in gate.beliefs
+    ]
+    result = {"beliefs": out, "count": len(out), "repo": str(gate.repo_path)}
+    if not out:
+        result["coverage_warning"] = (
+            "no typed beliefs loaded — the gate ALLOWs everything. Add rules or check "
+            "SAGRADA_PROJECT."
+        )
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def verify_receipt(receipt: dict, trusted_key: str = "", pinned_fingerprint: str = "") -> str:
+    """Independently re-verify an action receipt (signature, hashes, recomputed verdict, and
+    whether its signer is this repo's operator).
+
+    Without `trusted_key` the signature check proves the receipt is internally consistent and
+    tamper-evident — signed by the key it NAMES and recomputing to the recorded verdict — but NOT
+    that it came from a trusted gate: a forged ALLOW signed by a fresh key also passes. Pass
+    `trusted_key` (a b64url Ed25519 public key you pinned out of band) to require exactly that key.
+
+    `continuity` answers the separate question the signature cannot: is the naming key THIS REPO'S
+    operator? It checks the signer against the committed .sagrada/operator_key.pub and the signed
+    succession chain behind it, so a receipt signed by a key that never belonged to this repo comes
+    back `foreign` rather than passing quietly. `pinned_fingerprint` (16 hex chars, as printed in
+    the .pub) additionally anchors the chain to the key you first saw — without it, a wholesale
+    replacement of key AND history is internally perfect and indistinguishable.
+
+    `verdict` combines both: FAILED (not internally valid) | CONTINUITY_BROKEN (this repo's own
+    key history does not verify) | VERIFIED_FOREIGN (valid, but a different operator signed it) |
+    VERIFIED. Accepts a receipt object as returned by preflight_action (the `receipt` field) or a
+    line from .sagrada/receipts.jsonl."""
+    res = _preflight_verify(receipt, trusted_key=trusted_key or None)
+    out = {"ok": res.ok, "recomputed_verdict": res.recomputed_verdict,
+           "checks": res.checks, "errors": res.errors}
+
+    # CONTINUITY. Everything above answers "is this receipt internally consistent, and signed by
+    # the key it names?" — which a forged ALLOW signed by a freshly minted key also satisfies.
+    # The repo operator key exists to answer the next question: is the key it names THIS REPO'S
+    # operator, and is the chain of keys back to the repo's first one unbroken? Until this call
+    # existed the answer was computable and never computed, so the key was pinnable in principle
+    # and checked nowhere.
+    out["continuity"] = _repo_continuity(receipt, pinned_fingerprint or None)
+
+    # A separate verdict rather than folding this into `ok`, because "not from this repo" and
+    # "invalid" are genuinely different findings and collapsing them would make a legitimately
+    # foreign receipt look forged.
+    if not res.ok:
+        out["verdict"] = "FAILED"
+    elif out["continuity"]["status"] in ("no_repo_key", "not_repo_tier"):
+        out["verdict"] = "VERIFIED"
+    elif out["continuity"]["status"] == "in_chain":
+        out["verdict"] = "VERIFIED"
+    elif out["continuity"]["status"] == "chain_broken":
+        out["verdict"] = "CONTINUITY_BROKEN"
+    elif out["continuity"]["status"] == "error":
+        # An errored check is not a finding about the receipt. Falling through to
+        # VERIFIED_FOREIGN told the reader "a different operator signed this" when the truth was
+        # "the continuity check did not run" — inventing evidence out of a failure to gather any.
+        out["verdict"] = "CONTINUITY_UNCHECKED"
+    else:
+        out["verdict"] = "VERIFIED_FOREIGN"
+    return json.dumps(out, indent=2)
+
+
+def _repo_continuity(receipt: dict, pinned_fingerprint: str | None) -> dict:
+    """Does this receipt's signer belong to this repo's operator key chain?
+
+    Returns a status rather than a bare bool because the interesting cases are not two:
+      not_repo_tier — the receipt does not claim to come from a repo operator; nothing to check
+      no_repo_key   — this working tree has no committed .pub, so there is nothing to check it
+                      against. NOT a pass and NOT a failure: an absent anchor is an absent answer.
+      chain_broken  — the repo's OWN succession history does not verify. Says nothing about this
+                      receipt yet; the ruler itself is bent, so no measurement taken with it counts.
+      in_chain      — the signer is this repo's operator, now or under a signed handoff
+      foreign       — internally valid, but signed by a key that is not in this repo's chain
+    """
+    try:
+        sig = (receipt or {}).get("signature") or {}
+        signer = sig.get("public_key")
+        if (receipt or {}).get("key_tier") != "repo":
+            return {"status": "not_repo_tier", "detail": "receipt does not claim a repo operator key"}
+
+        repo = Path(os.environ.get("SAGRADA_PROJECT") or os.getcwd())
+        pub_doc = _operator_key.read_public(repo)
+        if pub_doc is None:
+            return {"status": "no_repo_key",
+                    "detail": f"no {_operator_key.PUBLIC_NAME} in {repo} to check the signer against"}
+
+        # COMPUTE the current fingerprint from the key; never echo the label stored beside it.
+        # The .pub is an ordinary file in the working tree. Editing only its "fingerprint" field
+        # left the key untouched and made this response display an attacker-chosen value — so a
+        # reader who pins "what the verifier showed me" records something that matches no key.
+        # A fingerprint is a function of a key, and reporting a stored copy of it as if it were
+        # derived is the same mistake as trusting a self-reported hash.
+        computed_fp = _operator_key.fingerprint(pub_doc["public_key"])
+        stored_fp = pub_doc.get("fingerprint")
+
+        hist = _operator_key.verify_history(repo, pinned_fingerprint=pinned_fingerprint)
+        if not hist.get("ok"):
+            return {"status": "chain_broken", "detail": hist.get("reason"),
+                    "genesis": hist.get("genesis"), "current": hist.get("current")}
+        if stored_fp != computed_fp:
+            return {
+                "status": "chain_broken",
+                "detail": (f"{_operator_key.PUBLIC_NAME} claims fingerprint {stored_fp!r} but its "
+                           f"own public_key hashes to {computed_fp!r} — the file has been edited"),
+                "current_fingerprint": computed_fp,
+            }
+
+        # The set of keys this repo has ever legitimately signed with: the genesis it declares,
+        # plus every successor a signed handoff named.
+        chain = {pub_doc["public_key"]}
+        for e in _operator_key.succession_chain(repo):
+            st = e.get("statement") or {}
+            for role in ("predecessor", "successor"):
+                pk = (st.get(role) or {}).get("public_key")
+                if pk:
+                    chain.add(pk)
+
+        if signer in chain:
+            return {
+                "status": "in_chain",
+                "detail": ("signed by this repo's current operator key"
+                           if signer == pub_doc["public_key"]
+                           else "signed by an earlier key of this repo, retired by a signed handoff"),
+                "signer_fingerprint": _operator_key.fingerprint(signer),
+                "current_fingerprint": computed_fp,
+                "rotations": hist.get("rotations", 0),
+            }
+        return {
+            "status": "foreign",
+            "detail": ("the receipt is internally valid but its signer is not in this repo's key "
+                       "chain — it was produced by a different operator"),
+            "signer_fingerprint": _operator_key.fingerprint(signer) if signer else None,
+            "current_fingerprint": computed_fp,
+        }
+    except Exception as exc:            # a verifier that raises is a verifier that answered nothing
+        return {"status": "error", "detail": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+
+
+@mcp.resource("sagrada://state/summary")
+def state_summary() -> str:
+    """Current reasoning state summary — concise text for LLM context."""
+    tracker = _get_tracker()
+    return tracker.context_summary()
+
+
+@mcp.resource("sagrada://state/decisions")
+def all_decisions() -> str:
+    """All tracked decisions with definitions."""
+    tracker = _get_tracker()
+    all_d = tracker.decisions()
+    if not all_d:
+        return "No decisions tracked yet."
+    lines = []
+    for d in all_d:
+        lines.append(f"- {d.term}: {d.definition}")
+    return "\n".join(lines)
+
+
+@mcp.resource("sagrada://state/contradictions")
+def contradictions() -> str:
+    """Currently detected contradictions between decisions."""
+    tracker = _get_tracker()
+    state = tracker._load_state()
+    if state is None:
+        return "No state available."
+    return tracker.summarizer.coherence_summary(state)
+
+
+def main():
+    """Run the MCP server."""
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
