@@ -65,21 +65,19 @@ Issues = "https://github.com/Cruxia-Labs/sagrada-mcp/issues"
 [tool.hatch.build]
 exclude = ["**/__pycache__", "**/*.pyc"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"__init__.py" = "sagrada_mcp/__init__.py"
-"server.py" = "sagrada_mcp/server.py"
-"preflight_hook.py" = "sagrada_mcp/preflight_hook.py"
-"_vendor" = "sagrada_mcp/_vendor"
-
+# Standard layout: the package lives in sagrada_mcp/, so the wheel needs no
+# force-include remapping. The built wheel's internal paths are byte-identical
+# to 0.3.0's, which was built from a flat directory inside the monorepo and
+# remapped at build time. tests/test_wheel_layout.py pins that equivalence.
 [tool.hatch.build.targets.wheel]
-bypass-selection = true
+packages = ["sagrada_mcp"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "__init__.py",
-    "server.py",
-    "preflight_hook.py",
-    "_vendor",
+    "sagrada_mcp",
+    "tests",
     "pyproject.toml",
     "README.md",
+    "LICENSE",
+    "NOTICE",
 ]
