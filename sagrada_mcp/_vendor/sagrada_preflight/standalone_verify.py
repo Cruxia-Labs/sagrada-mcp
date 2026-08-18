@@ -25,7 +25,6 @@ import hashlib
 import json
 import math
 import sys
-import unicodedata
 from typing import Any, Optional
 
 # ── vendored canonical JSON (RFC 8785–compatible; mirrors chain_receipt_core/canonical.py) ──
@@ -44,7 +43,12 @@ def _utf16_key(s: str):
 
 
 def _escape(s: str) -> str:
-    s = unicodedata.normalize("NFC", s)
+    # NO normalization. The producer's canonical form (CANON_VERSION 2) serializes strings
+    # VERBATIM — v1's trim+NFC bound the hash to the running process's Unicode tables and
+    # was removed for exactly that reason. This verifier kept normalizing, so for any
+    # receipt containing non-NFC text it canonicalized different bytes than the producer
+    # signed: a legitimate receipt FAILS here, and two strings differing only by
+    # normalization hash alike, which makes that class of tampering invisible.
     out = ['"']
     for ch in s:
         cp = ord(ch)
@@ -344,12 +348,26 @@ def verify_signature(receipt: dict) -> bool:
     if not sb or sb.get("algorithm") != "ed25519":
         return False
 
-    def _d(s):
-        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    def _d(s, length):
+        """Canonical unpadded base64url of an exact length, or ValueError.
+
+        Mirrors receipt._b64url_decode_exact. Without it this verifier accepted padded and
+        standard-alphabet spellings of the same signature, so receipt TEXT could be
+        rewritten while verification still passed — the guarantee is that a single changed
+        byte fails, and three spellings verifying identically is not that."""
+        if not isinstance(s, str):
+            raise ValueError("expected a base64url string")
+        raw = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+        if len(raw) != length:
+            raise ValueError(f"expected {length} bytes, got {len(raw)}")
+        if base64.urlsafe_b64encode(raw).decode().rstrip("=") != s:
+            raise ValueError("non-canonical base64url encoding")
+        return raw
 
     try:
         digest = hashlib.sha256(canonical_json(_body(receipt))).digest()
-        Ed25519PublicKey.from_public_bytes(_d(sb["public_key"])).verify(_d(sb["signature"]), digest)
+        Ed25519PublicKey.from_public_bytes(_d(sb["public_key"], 32)).verify(
+            _d(sb["signature"], 64), digest)
         return True
     except (InvalidSignature, KeyError, ValueError):
         return False

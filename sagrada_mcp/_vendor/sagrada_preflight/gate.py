@@ -382,7 +382,7 @@ _REDIRECT_RE = re.compile(r"""
 # clobber-override operator. Splitting there put the operator and its target in different
 # segments, so `>|` was invisible twice over — and `>|` is the one form whose entire
 # purpose is to overwrite a file that `set -o noclobber` was protecting.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||(?<!>)[;|]|\n)")
+_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||(?<!>)[;|]|\n|(?<![>&])&(?!&))")
 _UNRESOLVABLE_CHARS = ("$", "`", "~", "*", "?")
 
 def _repo_rel_path(p: str, repo_root) -> Optional[str]:
@@ -543,7 +543,7 @@ def _echoed_literals(words: list) -> list:
 
 # separators kept in the split output, because whether the PREVIOUS separator was a pipe
 # decides where a stdin-consuming command's operands came from
-_SEGMENT_SPLIT_CAP_RE = re.compile(r"(&&|\|\||(?<!>)[;|]|\n)")
+_SEGMENT_SPLIT_CAP_RE = re.compile(r"(&&|\|\||(?<!>)[;|]|\n|(?<![>&])&(?!&))")
 
 
 def _quote_spans(s: str):
@@ -552,9 +552,28 @@ def _quote_spans(s: str):
     'fix; cd tests' && echo pwned > AGENTS.lock` split at the `;` INSIDE the message,
     so a segment beginning `cd tests'` withdrew the cwd and the real write behind it
     went unchecked. The text an agent writes must not be able to restructure the
-    parse of the command that writes it."""
+    parse of the command that writes it.
+    A backslash used to be an ordinary character here, so `echo \\" ; touch CLAUDE.md`
+    opened a quote that never closed and every separator after it read as quoted data —
+    the command behind it asserted nothing at all. Escaping follows POSIX: outside quotes
+    and inside double quotes a backslash escapes the next character; inside single quotes
+    it is literal."""
     inside, quote = [False] * len(s), None
-    for i, ch in enumerate(s):
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote == "'":
+            inside[i] = True
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and quote != "'" and i + 1 < len(s):
+            # the backslash and what it escapes share the state of where they sit, and
+            # the escaped character can never open, close, or separate anything
+            inside[i] = inside[i + 1] = quote is not None
+            i += 2
+            continue
         if quote:
             inside[i] = True
             if ch == quote:
@@ -562,6 +581,7 @@ def _quote_spans(s: str):
         elif ch in "\"'":
             quote = ch
             inside[i] = True
+        i += 1
     return inside
 
 

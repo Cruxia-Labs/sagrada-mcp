@@ -136,6 +136,36 @@ def _copy_action(action):
     return replace(action, asserts=dict(asserts)) if is_dataclass(action) else action
 
 
+_URL_USERINFO_RE = re.compile(r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<user>[^/@\s:]+)(:(?P<pw>[^/@\s]*))?@")
+_QUERY_PAIR_RE = re.compile(r"(?P<lead>[?&#][A-Za-z_][\w.-]*=)(?P<val>[^&#\s]*)")
+
+
+def redact_resource(resource):
+    """Digest the credential-bearing parts of a caller-supplied resource string.
+
+    The resource is free text the caller hands us (`deploy://<target>`, a URL, a path) and
+    it was copied verbatim into every receipt and into the action binding. A URL carries
+    credentials in two structural places — `scheme://user:password@host` userinfo, and
+    query values — so a deploy target of
+    `https://user:sk-live-…@prod.example.com` put a live credential in a signed artifact,
+    routing around every other redaction here.
+
+    Structural, not name-based: userinfo and query VALUES are digested wherever they
+    appear, rather than guessing which parameter names look sensitive. The host, path and
+    parameter NAMES survive, so a receipt still says which target was deployed to."""
+    if not isinstance(resource, str) or not resource:
+        return resource
+    def _user(m):
+        pw = m.group("pw")
+        user = m.group("user")
+        if pw is None:
+            return f"{m.group('scheme')}{redact_value(user)}@"
+        return f"{m.group('scheme')}{user}:{redact_value(pw)}@"
+    out = _URL_USERINFO_RE.sub(_user, resource)
+    out = _QUERY_PAIR_RE.sub(lambda m: f"{m.group('lead')}{redact_value(m.group('val'))}", out)
+    return redact_entity_assignments(f"cmd:{out}")[4:] if "=" in out else out
+
+
 def redact_action_secrets(action, beliefs=()):
     """Digest the asserted values of secret-bearing entities.
 
@@ -161,6 +191,11 @@ def redact_action_secrets(action, beliefs=()):
     for entity in list(asserts):
         if wants_redaction(entity) and entity not in parsed:
             asserts[entity] = redact_value(asserts[entity])
+    resource = getattr(action, "resource", None)
+    if isinstance(resource, str) and resource:
+        safe = redact_resource(resource)
+        if safe != resource:
+            action = replace(action, resource=safe) if is_dataclass(action) else action
     return action
 
 
@@ -834,6 +869,6 @@ __all__ = [
     "RULE_EQUALS", "RULE_EXCLUDES", "RULE_SATISFIES",
     "SECRET_DIGEST_PREFIX", "wants_redaction", "redact_value", "is_redacted",
     "redact_action_secrets", "redact_belief_secrets", "redact_entity_assignments",
-    "digest_excerpt",
+    "digest_excerpt", "redact_resource",
     "SOURCE_DETERMINISTIC", "SOURCE_NL", "STATUS_ACTIVE", "STATUS_SUPERSEDED",
 ]
