@@ -10,3 +10,4 @@ build/
 .DS_Store
 .sagrada/
 *.crux
+dist/
