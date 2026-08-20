@@ -231,8 +231,17 @@ def run(n: int, seed: int = 1) -> int:
 
 
 def differential(n: int = 3000, seed: int = 7) -> int:
-    """INV-4 — producer vs bundled verifiers on random JSON documents."""
-    from chain_receipt_core.canonical import canonical_json as produce
+    """INV-4 — producer vs bundled verifiers on random JSON documents.
+
+    The producer is taken FROM `receipt.py` rather than imported by its own name. The
+    claim under test is "the canonicalizer that signs agrees with the one that verifies",
+    so the only honest handle on the producer is the one the signing code actually holds.
+    Importing `chain_receipt_core` directly named a module that exists in the engine tree
+    and NOT in the published package — so this test passed here and failed for anyone who
+    installed the thing, which is precisely the ambient-dependency mistake the vendored
+    -first rule exists to remove. It went red on the first public CI run.
+    """
+    from sagrada_preflight.receipt import canonical_json as produce
     import sagrada_preflight.standalone_verify as SV
     rng = random.Random(seed)
 
