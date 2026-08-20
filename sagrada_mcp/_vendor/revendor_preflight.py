@@ -50,12 +50,11 @@ PREFLIGHT_MODULES = ["__init__", "conflict", "extractors", "decision",
                      "standalone_verify"]
 
 CRC_IMPORT = "from chain_receipt_core.canonical import canonical_json"
-CRC_SHIM = (
-    "try:  # real package wins; vendored copy keeps a clean venv working\n"
-    "    from chain_receipt_core.canonical import canonical_json\n"
-    "except ImportError:\n"
-    "    from sagrada_mcp._vendor.chain_receipt_core.canonical import canonical_json"
-)
+# Vendored, with no fallback to the bare name. `canonical_json` decides which bytes get
+# signed, so a substituted implementation could make two different documents produce one
+# signature — and `chain_receipt_core` is not a name we hold on PyPI. See the doctrine
+# note at the top of sagrada_mcp/server.py.
+CRC_SHIM = "from sagrada_mcp._vendor.chain_receipt_core.canonical import canonical_json"
 
 
 TRACKER_MODULES = ["__init__", "config", "project", "battery", "decision_extractor",

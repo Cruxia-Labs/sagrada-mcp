@@ -250,9 +250,12 @@ def scan_repo_checked(root: str | Path) -> tuple[List[TypedBelief], List[str]]:
     return list(by_entity.values()), errors
 
 
-def _scan_group(root: Path, table) -> tuple[List[TypedBelief], List[str]]:
+def _scan_group(root: Path, table, failed: List[str] | None = None
+                ) -> tuple[List[TypedBelief], List[str]]:
     by_entity: dict = {}
     errors: List[str] = []
+    if failed is None:
+        failed = []
     for names, extractor in table:
         for name in names:
             p = root / name
@@ -266,6 +269,7 @@ def _scan_group(root: Path, table) -> tuple[List[TypedBelief], List[str]]:
                         by_entity[belief.entity] = belief
                 except Exception as exc:
                     errors.append(f"{name}: {type(exc).__name__}: {exc}")
+                    failed.append(name)
                     continue
     return list(by_entity.values()), errors
 
@@ -283,7 +287,22 @@ def scan_repo_tiered(root: str | Path) -> tuple[List[TypedBelief], List[TypedBel
     return state, policy, state_errors + policy_errors
 
 
+def state_scan_failures(root: str | Path) -> List[str]:
+    """The NAMES of state-tier files that exist and could not be read or parsed.
+
+    Separate from `scan_repo_checked`'s error strings, which carry the exception text and
+    are diagnostics. These names are what the gate turns into a `state:unresolved` assert —
+    a degraded belief-load must not be byte-indistinguishable from a clean one in the
+    ledger. `chmod 000 requirements.txt` used to drop every halt-eligible `dep:` belief and
+    mint a CLEAN signed ALLOW with no trace of the gap anywhere in the receipt; the
+    documented compensating control (`manifest:unresolved`) fires only for manifest-DRIVEN
+    installs, never for the belief-load side."""
+    failed: List[str] = []
+    _scan_group(Path(root), _STATE_EXTRACTORS, failed)
+    return failed
+
+
 __all__ = [
     "from_env_text", "from_package_json", "from_requirements_txt", "from_decisions_text",
-    "scan_repo",
+    "scan_repo", "state_scan_failures",
 ]

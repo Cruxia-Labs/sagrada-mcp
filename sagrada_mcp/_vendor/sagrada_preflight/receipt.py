@@ -30,10 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from cryptography.exceptions import InvalidSignature
 
-try:  # real package wins; vendored copy keeps a clean venv working
-    from chain_receipt_core.canonical import canonical_json
-except ImportError:
-    from sagrada_mcp._vendor.chain_receipt_core.canonical import canonical_json
+from sagrada_mcp._vendor.chain_receipt_core.canonical import canonical_json
 
 SCHEMA_VERSION = "action-receipt/v0"
 OPERATOR_VERSION = "sagrada-preflight/0.1"

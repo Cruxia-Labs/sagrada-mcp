@@ -28,30 +28,35 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-# Real packages first (repo checkout / installed sagrada-tracker); fall back
-# to the vendored copies so a clean-venv `pip install sagrada-mcp` works with
-# zero sibling checkouts. See _vendor/README.md for the swap-for-real plan.
-try:
-    from sagrada_tracker.config import TrackerConfig
-    from sagrada_tracker.tracker import ReasoningTracker
-except ImportError:
-    from sagrada_mcp._vendor.sagrada_tracker.config import TrackerConfig
-    from sagrada_mcp._vendor.sagrada_tracker.tracker import ReasoningTracker
+# VENDORED FIRST, and no fallback to the bare names. This is deliberate, and it is
+# the opposite of the usual convention.
+#
+# `sagrada_preflight` decides HALT/ALLOW and signs the receipt; `sagrada_tracker`
+# holds the reasoning state. Neither name is claimed on PyPI. An installed package
+# answering to either name would therefore be a package we did not write, silently
+# replacing the gate — dependency confusion aimed squarely at the security-critical
+# component. Importing bare names first is what makes that substitution possible, so
+# we do not do it.
+#
+# The positive form of the same rule: a receipt stamped `sagrada-mcp/0.3` must have
+# been produced by the code that shipped inside sagrada-mcp 0.3 — the copy this
+# repo's tests run against and reviewers read. Resolving to whatever happens to be
+# importable breaks that correspondence, which is the product claim, not just a
+# hardening nicety.
+#
+# Consequence: a monorepo checkout no longer shadows these with its live sources.
+# That is intended — this repo IS the published artifact. See _vendor/README.md for
+# the swap-for-real-dependency plan, which deletes these lines rather than reordering
+# them.
+from sagrada_mcp._vendor.sagrada_tracker.config import TrackerConfig
+from sagrada_mcp._vendor.sagrada_tracker.tracker import ReasoningTracker
 
-# The preflight gate (folded in from the former sagrada-gate server) — same
-# real-package-wins doctrine.
-try:
-    from sagrada_preflight.gate import RepoGate, suggest_fix
-    from sagrada_preflight.verifier import verify as _preflight_verify
-    from sagrada_preflight import receipt as _preflight_receipt
-    from sagrada_preflight import operator_key as _operator_key
-    from sagrada_preflight import conflict as _preflight_conflict
-except ImportError:
-    from sagrada_mcp._vendor.sagrada_preflight.gate import RepoGate, suggest_fix
-    from sagrada_mcp._vendor.sagrada_preflight.verifier import verify as _preflight_verify
-    from sagrada_mcp._vendor.sagrada_preflight import receipt as _preflight_receipt
-    from sagrada_mcp._vendor.sagrada_preflight import operator_key as _operator_key
-    from sagrada_mcp._vendor.sagrada_preflight import conflict as _preflight_conflict
+# The preflight gate (folded in from the former sagrada-gate server).
+from sagrada_mcp._vendor.sagrada_preflight.gate import RepoGate, suggest_fix
+from sagrada_mcp._vendor.sagrada_preflight.verifier import verify as _preflight_verify
+from sagrada_mcp._vendor.sagrada_preflight import receipt as _preflight_receipt
+from sagrada_mcp._vendor.sagrada_preflight import operator_key as _operator_key
+from sagrada_mcp._vendor.sagrada_preflight import conflict as _preflight_conflict
 
 # FROZEN CONTRACT (glass-box plan, master-sequence contract 2): the producer id
 # this server writes into every receipt, and the reason-code vocabulary
@@ -323,10 +328,15 @@ def get_decision_history(term: str = "") -> str:
 
 @mcp.tool()
 def verify_chain() -> str:
-    """Verify cryptographic integrity of the reasoning chain.
+    """Verify cryptographic integrity of the REASONING chain (the tracked knowledge state).
 
     Checks that no records have been tampered with. Use before citing the
     state as evidence, or after anything else touched the state files.
+
+    Scope: this is the reasoning/knowledge chain kept by the tracker — NOT the preflight
+    receipt ledger (`.sagrada/receipts.jsonl`). Those are different chains with different
+    guarantees; to check a receipt, use `verify_receipt` (and read its `chain_scope`, which
+    explains why one ledger legitimately holds several receipt chains).
     """
     err = _engine_missing()
     if err:
@@ -465,6 +475,7 @@ def check_consistency(text: str) -> str:
         return _unchecked("ML pipeline not available — nothing was compared")
 
     conflicts = []
+    compared = 0          # NLI predictions that actually COMPLETED
     for d in decisions:
         existing_def = None
         try:
@@ -477,21 +488,33 @@ def check_consistency(text: str) -> str:
 
         try:
             nli = pipeline.nli.predict(existing_def, d.definition)
-            if nli.contradiction >= 0.5:
-                conflicts.append({
-                    "term": d.term,
-                    "existing": existing_def[:100],
-                    "new_claim": d.definition[:100],
-                    "contradiction_score": round(nli.contradiction, 3),
-                })
         except Exception:
             continue
+        compared += 1
+        if nli.contradiction >= 0.5:
+            conflicts.append({
+                "term": d.term,
+                "existing": existing_def[:100],
+                "new_claim": d.definition[:100],
+                "contradiction_score": round(nli.contradiction, 3),
+            })
+
+    # FALSE-PASS GUARD, second gate. `_unchecked` above catches no-state / no-claims /
+    # no-pipeline, but the loop had its OWN silent hole: if every term is unknown to the
+    # state, or every `nli.predict` raises, `conflicts` is empty and this used to return
+    # `consistent: True, checked: True` — a confident pass on ZERO completed comparisons.
+    # "found no contradiction" and "compared nothing" are the same collapse this tool exists
+    # to refuse. So `checked` is now true only when at least one comparison actually ran.
+    if compared == 0:
+        return _unchecked(
+            "no claim in the text matched an existing concept, or every comparison failed — "
+            "nothing was actually compared")
 
     return json.dumps({
         "consistent": len(conflicts) == 0,
         "checked": True,
         "conflicts": conflicts,
-        "claims_checked": len(decisions),
+        "claims_checked": compared,
     })
 
 
@@ -883,6 +906,25 @@ def _get_gate() -> "RepoGate":
 
 
 def _ledger_path(repo: Path) -> Path:
+    """`.sagrada/receipts.jsonl` — an append-only LOG of receipts, deliberately not a single chain.
+
+    RULING (2026-08-19, founder): receipt chains are PER-GATE-PROCESS, not per-repo. Each process
+    (this server; each PreToolUse hook invocation) constructs its own gate, which starts a fresh
+    chain at genesis — so this file interleaves several chains and sequence numbers repeat across
+    them. That matches what the product actually certifies: SCOPE_OF_CERTIFICATION scopes
+    reorder/drop detection to "within a chain", and key pinning buys continuity for "this run of
+    receipts". A repo-wide unbroken sequence is NOT claimed anywhere and is not provided here.
+
+    The alternative — one persisted chain per repo (reload the head from this file under an
+    inter-process lock, mint, append, advance atomically) — would support a strictly larger claim
+    ("the complete auditable history of this repo, nothing silently removed"). It was considered
+    and deferred: it is a signing-path change for a guarantee no published claim depends on, and
+    this path is where a rushed fix once turned a privacy leak into an auth bypass. Revisit it as
+    a FEATURE if the compliance/audit-trail story ever needs that claim — not as a bug fix.
+
+    Consumers must therefore group by `chain.chain_root_hash` before reading order or hunting
+    gaps; `verify_receipt` returns a `chain_scope` block saying exactly this.
+    """
     d = repo / ".sagrada"
     d.mkdir(parents=True, exist_ok=True)
     return d / "receipts.jsonl"
@@ -1054,7 +1096,16 @@ def verify_receipt(receipt: dict, trusted_key: str = "", pinned_fingerprint: str
     `verdict` combines both: FAILED (not internally valid) | CONTINUITY_BROKEN (this repo's own
     key history does not verify) | VERIFIED_FOREIGN (valid, but a different operator signed it) |
     VERIFIED. Accepts a receipt object as returned by preflight_action (the `receipt` field) or a
-    line from .sagrada/receipts.jsonl."""
+    line from .sagrada/receipts.jsonl.
+
+    `chain_scope` states what the chain position means and does NOT mean. A receipt's
+    `sequence_number` is its position within the chain named by `chain_root_hash` — the run of the
+    gate that minted it — not a repo-wide counter. Each gate process starts its own chain, so one
+    `.sagrada/receipts.jsonl` may hold several interleaved chains with repeating sequence numbers;
+    that is expected, not tampering. Group by `chain_root_hash` before reading order or hunting
+    gaps. Per SCOPE_OF_CERTIFICATION: reorder/drop detection holds WITHIN a chain, and pinning a
+    key buys continuity for THAT run of receipts — this tool does not claim the ledger is one
+    unbroken repo-wide sequence."""
     res = _preflight_verify(receipt, trusted_key=trusted_key or None)
     out = {"ok": res.ok, "recomputed_verdict": res.recomputed_verdict,
            "checks": res.checks, "errors": res.errors}
@@ -1066,6 +1117,26 @@ def verify_receipt(receipt: dict, trusted_key: str = "", pinned_fingerprint: str
     # existed the answer was computable and never computed, so the key was pinnable in principle
     # and checked nowhere.
     out["continuity"] = _repo_continuity(receipt, pinned_fingerprint or None)
+
+    # CHAIN SCOPE — stated, not assumed. A receipt's `sequence_number`/`prev_receipt_hash` are
+    # positions within ONE chain: the run of the gate that minted it. Each process constructs its
+    # own gate and starts a new chain at genesis, so `.sagrada/receipts.jsonl` legitimately holds
+    # SEVERAL interleaved chains (the MCP server's, and one per PreToolUse hook invocation) and
+    # therefore repeats sequence numbers across them. That is the scope SCOPE_OF_CERTIFICATION
+    # states — reorder/drop detection holds "within a chain", and continuity is "this run of
+    # receipts came from one operator" — but a reader who opens the ledger and sees two
+    # `sequence_number: 0` lines has no way to tell that from tampering unless we say so. Naming
+    # the chain each receipt belongs to (its chain_root_hash) is what makes the several chains
+    # legible as several chains rather than one broken one.
+    _chain = (receipt or {}).get("chain") or {}
+    out["chain_scope"] = {
+        "chain_root_hash": _chain.get("chain_root_hash"),
+        "sequence_number": _chain.get("sequence_number"),
+        "note": ("sequence_number is a position WITHIN the chain named by chain_root_hash, not a "
+                 "repo-wide counter. One ledger may hold several chains (one per gate process), "
+                 "so sequence numbers repeat across them; group by chain_root_hash before "
+                 "reading order or looking for gaps."),
+    }
 
     # A separate verdict rather than folding this into `ok`, because "not from this repo" and
     # "invalid" are genuinely different findings and collapsing them would make a legitimately
@@ -1103,8 +1174,15 @@ def _repo_continuity(receipt: dict, pinned_fingerprint: str | None) -> dict:
     try:
         sig = (receipt or {}).get("signature") or {}
         signer = sig.get("public_key")
-        if (receipt or {}).get("key_tier") != "repo":
+        tier = (receipt or {}).get("key_tier")
+        # `repo-exposed` is a repo-tier receipt whose signing key git reported as already
+        # tracked/committed. It IS this repo's operator — that is exactly what makes the
+        # exposure matter — so the continuity check must still run against the repo's key
+        # rather than short-circuit as "nothing to check". The `key_tier` on the receipt face
+        # already carries the warning; here we proceed and let the status flag it too.
+        if tier not in ("repo", "repo-exposed"):
             return {"status": "not_repo_tier", "detail": "receipt does not claim a repo operator key"}
+        key_exposed = tier == "repo-exposed"
 
         repo = Path(os.environ.get("SAGRADA_PROJECT") or os.getcwd())
         pub_doc = _operator_key.read_public(repo)
@@ -1144,7 +1222,7 @@ def _repo_continuity(receipt: dict, pinned_fingerprint: str | None) -> dict:
                     chain.add(pk)
 
         if signer in chain:
-            return {
+            result = {
                 "status": "in_chain",
                 "detail": ("signed by this repo's current operator key"
                            if signer == pub_doc["public_key"]
@@ -1153,6 +1231,15 @@ def _repo_continuity(receipt: dict, pinned_fingerprint: str | None) -> dict:
                 "current_fingerprint": computed_fp,
                 "rotations": hist.get("rotations", 0),
             }
+            if key_exposed:
+                # The signer is genuinely this repo's operator, but the receipt stamped its own
+                # key as tracked-in-git. Authorship is technically in-chain and practically
+                # worthless until the key is rotated — say so instead of a bare clean pass.
+                result["key_exposed"] = True
+                result["detail"] += (" — but the receipt marks this key as tracked in git "
+                                     "(key_tier: repo-exposed); rotate and purge from history "
+                                     "before trusting authorship")
+            return result
         return {
             "status": "foreign",
             "detail": ("the receipt is internally valid but its signer is not in this repo's key "

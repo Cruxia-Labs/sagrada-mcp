@@ -16,7 +16,9 @@ One `transform` run of one repo HEAD emits one artifact directory:
                        commit/date evidence
       receipts/        ONE signed ER1 transform receipt over the state_root
                        (chain pattern from deposition/receipts.py; key is the
-                       deterministic DEMO key — tamper-evidence, not identity)
+                       deterministic DEMO key — REPRODUCIBILITY, not identity and
+                       not tamper-resistance: the phrase is public, so anyone can
+                       re-derive the key and re-sign a modified artifact)
       mind/            hook: `distill` writes weights+manifest here when given
                        the artifact (OUTSIDE the determinism contract)
       report/          hook: `grade` writes battery output here (OUTSIDE the
@@ -226,12 +228,17 @@ def transform_receipt(*, records: List[dict], name: str, head: str,
     """ONE signed ER1 receipt attesting the transform's belief state.
 
     Chain pattern from deposition/receipts.py: deterministic DEMO key from a
-    public phrase (key_tier "ephemeral" — proves tamper-evidence and
-    reproducibility, never identity), chain root from a fixed seed, sequence
-    0. created_at = the HEAD commit date, so the receipt bytes are a pure
-    function of the repo HEAD. The frozen er1-spec verifiers recompute the
-    verdict (no asserts -> ALLOW/COHERENT), the state_root, the action
-    binding, and the signature offline.
+    public phrase (key_tier "ephemeral" — proves REPRODUCIBILITY, never identity
+    and never tamper-resistance). The phrase is in this source, so the signature
+    adds no security a motivated party could not reproduce: anyone can re-derive
+    the key and re-sign a modified artifact. What makes the artifact tamper-EVIDENT
+    is the content-addressed state_root and the chain, not this signature — the
+    signature only witnesses that the bytes are a deterministic function of the
+    repo HEAD (chain root from a fixed seed, sequence 0, created_at = the HEAD
+    commit date). The frozen er1-spec verifiers recompute the verdict (no asserts
+    -> ALLOW/COHERENT), the state_root, the action binding, and the signature
+    offline; an authenticity claim would require a private, independently pinned
+    operator key, which a public demo artifact deliberately does not carry.
     """
     from sagrada_preflight import receipt as R
     from deposition.receipts import deterministic_key

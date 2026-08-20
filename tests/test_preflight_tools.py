@@ -80,6 +80,20 @@ def test_verify_receipt_recomputes_the_verdict(server):
     assert v["recomputed_verdict"] == "HALT"
 
 
+def test_verify_receipt_states_the_chain_scope(server):
+    """Receipt chains are PER-GATE-PROCESS, not per-repo, so one ledger holds several chains and
+    sequence numbers repeat across them. That is the scope SCOPE_OF_CERTIFICATION states ("within
+    a chain"), but a reader who sees two `sequence_number: 0` lines cannot tell it from tampering
+    unless the verifier SAYS so. This pins the saying."""
+    out = json.loads(server.preflight_action(
+        "write_file", {"content": "import boto3\n", "path": "b.py"}))
+    v = json.loads(server.verify_receipt(out["receipt"]))
+    scope = v["chain_scope"]
+    assert scope["chain_root_hash"] == out["receipt"]["chain"]["chain_root_hash"]
+    assert scope["sequence_number"] == out["receipt"]["chain"]["sequence_number"]
+    assert "chain_root_hash" in scope["note"] and "repo-wide" in scope["note"], scope["note"]
+
+
 def test_tampered_receipt_fails_verification(server):
     out = json.loads(server.preflight_action(
         "write_file", {"content": "import boto3\n", "path": "b.py"}))

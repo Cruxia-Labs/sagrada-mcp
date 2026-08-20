@@ -1,19 +1,21 @@
-"""Make a standalone clone test the same code a `pip install` runs.
+"""Make the suite test exactly the code a `pip install` runs.
 
-`sagrada_mcp/server.py` resolves its two internal dependencies real-package-first
-and falls back to the copies under `sagrada_mcp/_vendor/` (see
-`sagrada_mcp/_vendor/README.md`). The suite imports those same modules by their
-bare names — `sagrada_tracker`, `sagrada_preflight`, and the distill kit's
-`scripts.ert.crux`. In the monorepo the bare names resolve on their own; in a
-clone of THIS repo only the vendored copies exist, and every one of those
-imports is a hard ModuleNotFoundError.
+`sagrada_mcp/server.py` imports its two internal dependencies from
+`sagrada_mcp/_vendor/` with NO fallback to the bare names `sagrada_preflight` and
+`sagrada_tracker` — neither name is claimed on PyPI, so an installed package
+answering to one would be a silent substitution of the gate. The reasoning is in the
+doctrine note at the top of `server.py`.
 
-So: for each bare name the real package is tried first, exactly as the server
-tries it. Only if it is absent does the vendored copy get registered under the
-bare name. Nothing is shadowed when the real thing is installed, and the
-`test_suite_and_server_bound_the_same_modules` check below fails loudly if the
-suite and the server ever end up holding different copies — the failure this
-whole arrangement exists to prevent.
+The suite imports those modules by their bare names, so this file binds each bare
+name to the vendored copy **unconditionally**. It used to try the real package first
+and fall back; under vendored-first imports that would be actively harmful — in a
+monorepo checkout the suite would bind the live sources while the server bound the
+vendored copies, so the tests would pass against code that does not ship. Binding
+unconditionally is what keeps "the tests cover the shipped bytes" true.
+
+`test_suite_and_server_bound_the_same_modules` in `test_vendor_binding.py` asserts
+that correspondence directly, on module identity. An earlier version of this
+docstring promised that check without it existing anywhere; it exists now.
 """
 from __future__ import annotations
 
@@ -70,17 +72,9 @@ def _bind_submodules(bare: str, vendored: str) -> None:
 
 def _bind() -> None:
     for bare, vendored in _VENDORED.items():
-        try:
-            importlib.import_module(bare)
-            continue                      # the real package wins, untouched
-        except ImportError as exc:
-            # Only "the module is not installed" earns a fallback. A real package that IS
-            # installed but raises ImportError while loading (a broken dependency of its
-            # own, a partial install) must surface as itself — silently substituting the
-            # vendored copy there would hide exactly the breakage worth knowing about.
-            missing = getattr(exc, "name", None)
-            if missing is not None and missing != bare and not bare.startswith(missing + "."):
-                raise
+        # No "try the real package first" probe. The server does not do it, so doing it
+        # here would test a copy the server never loads. Whatever is installed under
+        # these names is deliberately ignored — that is the point of the doctrine.
         if vendored is None:              # namespace package (scripts, scripts.ert)
             mod = types.ModuleType(bare)
             mod.__path__ = []
@@ -105,9 +99,7 @@ _bind()
 
 def pytest_report_header(config) -> str:
     """Say which copy is under test, in the header, on every run."""
-    if not BOUND_FROM_VENDOR:
-        return "sagrada-mcp: testing the REAL sibling packages (monorepo checkout)"
     return (
-        "sagrada-mcp: testing the VENDORED copies (standalone clone) — "
+        "sagrada-mcp: testing the VENDORED copies (the shipped bytes) — "
         + ", ".join(sorted(BOUND_FROM_VENDOR))
     )

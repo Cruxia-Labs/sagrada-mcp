@@ -95,37 +95,47 @@ def _escape_string(s: str) -> str:
     return "".join(out)
 
 
+# The integers both languages represent exactly. Beyond this a JS Number loses
+# precision and its ToString stops being a faithful integer, so it is refused rather
+# than emitted in a form a conforming verifier would read differently.
+MAX_SAFE_INT = 2 ** 53 - 1
+
+
 def _format_number(n: int | float) -> str:
+    """Integers only, and only those exactly representable in both Python and ECMAScript.
+
+    This USED TO emit non-integer floats via a hand-rolled repr-to-ECMAScript normaliser,
+    and it was WRONG in the one direction that breaks the product: `1e20` came out `1e20`
+    where ECMAScript ToString yields `1e+20`, `1e16` came out `1e16` where ToString yields
+    `10000000000000000`, so the producer signed a receipt whose canonical bytes no
+    RFC-8785-conforming verifier reproduces — and the PUBLISHED `er1_verify` refuses floats
+    outright, so a receipt carrying one recomputed as malformed on the very verifier a
+    stranger runs. A producer that mints what the spec's verifier rejects has broken the
+    only promise the receipt makes.
+
+    The fix is not a better float formatter (RFC 8785 defers to the full ECMAScript
+    Number::toString / Ryū algorithm, and a second hand-rolled copy is a second thing to
+    drift). It is to emit exactly what every verifier already accepts — integers — and to
+    refuse everything else at mint time, the same rule and the same shape as
+    `er1_verify._number`. Zero receipts in the corpus or the golden vectors carry a
+    non-integer number, so nothing legitimate is lost; a float now fails loudly at
+    production instead of silently at a stranger's verifier."""
     if isinstance(n, bool):  # bool is a subclass of int in Python
         return "true" if n else "false"
     if isinstance(n, int):
+        if abs(n) > MAX_SAFE_INT:
+            raise ValueError(
+                f"integer {n} is outside the exactly-representable range (|n| <= 2**53-1) "
+                "and cannot be canonicalized identically across implementations")
         return str(n)
     if isinstance(n, float):
-        if math.isnan(n) or math.isinf(n):
-            raise ValueError(f"Non-finite number cannot be canonicalized: {n}")
-        if n == 0.0:
-            # Always emit "0" for both +0.0 and -0.0 to match
-            # JSON.stringify(0) and avoid signed-zero divergence.
-            return "0"
-        if n.is_integer() and abs(n) < 1e16:
-            # Integer-valued floats emit as integer literal — matches
-            # JSON.stringify(1.0) === "1" in JavaScript.
+        # +0.0 and -0.0 both land here as integer-valued and emit "0".
+        if n.is_integer() and abs(n) <= MAX_SAFE_INT:
             return str(int(n))
-        # Shortest round-trip float repr.
-        s = repr(n)
-        # Python's repr gives e.g. "0.1" or "1e-07"; normalize "1e-07" -> "1e-7"
-        # to match ECMA ToString.
-        if "e" in s or "E" in s:
-            mantissa, _, exp = s.partition("e") if "e" in s else s.partition("E")
-            sign = ""
-            if exp.startswith("+"):
-                exp = exp[1:]
-            if exp.startswith("-"):
-                sign = "-"
-                exp = exp[1:]
-            exp = exp.lstrip("0") or "0"
-            s = f"{mantissa}e{sign}{exp}"
-        return s
+        raise ValueError(
+            f"non-integral number {n} is not canonicalizable (integers only): emitting a "
+            "float in a per-language format lets two conforming verifiers disagree on the "
+            "canonical bytes, and a disagreement about bytes is a disagreement about tamper")
     raise TypeError(f"Unsupported numeric type: {type(n)}")
 
 

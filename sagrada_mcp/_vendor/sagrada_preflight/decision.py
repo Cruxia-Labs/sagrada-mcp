@@ -10,6 +10,8 @@ operator disposes.) The MCP gate (Phase 3) wraps a real tool call around `prefli
 """
 from __future__ import annotations
 
+import os
+import threading
 from typing import Optional
 
 from . import conflict as C
@@ -30,6 +32,18 @@ class PreflightGate:
         self._chain_root = R.chain_root_from_seed(seed)
         self._prev_hash = self._chain_root          # genesis: prev == root
         self._sequence = 0
+        # Serializes the read-head → build → sign → advance transaction below. Without it, two
+        # concurrent preflight() calls on one gate (FastMCP dispatches tool calls on a thread
+        # pool, and Ed25519 signing releases the GIL mid-transaction) read the SAME _prev_hash
+        # and _sequence, then both advance — minting two receipts that claim the same
+        # predecessor and sequence number: a fork of a chain whose whole purpose is to be
+        # unforkable. Reproduced under load in lab/floor_probes/probe_6_chain_fork.py (100
+        # receipts collapsed onto 52 sequence numbers). RLock, not Lock: `preflight` is
+        # self-contained today but re-entrancy here is free insurance against a future caller
+        # that signs within the lock. This closes the IN-PROCESS fork; cross-process chain
+        # continuity (each process today starts a fresh chain from genesis) is a separate,
+        # unresolved design question — see docs/ops and the receipt-chain persistence note.
+        self._chain_lock = threading.RLock()
 
     @classmethod
     def for_repo(cls, repo_root, *, seed: bytes = b"",
@@ -45,12 +59,68 @@ class PreflightGate:
         The key is created on first use and gitignored in the same breath: a private key that
         reaches a commit has stopped being private, and the moment to prevent that is before it
         exists, not in a docs note nobody reads.
+
+        THE KEY-EXPOSURE STAMP. `ensure_gitignored` returns whether the private key is actually
+        safe (git confirms it ignored and NOT already tracked), and this used to DISCARD that
+        answer — so a repo whose private key was already committed to history kept signing
+        `key_tier: "repo"` receipts as though one trusted operator stood behind them, when in
+        fact anyone with read access to the history could sign identical ones. Flagged Critical
+        in three review rounds.
+
+        The fix is NOT to refuse to sign. A receipt proves two separable things — WHAT the gate
+        decided (the verdict, which every published verifier recomputes from the receipt's own
+        bytes, exposed key or not) and WHO decided it (authorship, which a leaked key destroys).
+        Refusing to sign would throw away the still-valid verdict to punish a compromised
+        authorship claim — the same mistake `manifest:unresolved` was fixed NOT to make: evidence
+        beats refusal. So the gate signs, and stamps the loss of authorship onto the receipt's
+        face: `key_tier` becomes `repo-exposed` instead of `repo`. `key_tier` is an OPEN string
+        in er1.schema.json (declared with `examples`, not `enum`), so a stranger's verifier and
+        the frozen er1-verify both carry the new value through unchanged and check the signature
+        and verdict exactly as before — the receipt still verifies, it just no longer CLAIMS a
+        clean operator. A reader (or `verify_receipt`'s continuity check) sees `repo-exposed` and
+        knows to demand rotation before trusting authorship. The remedy is out of band — rotate
+        the key, purge it from history, re-pin — and the stamp is what makes the need visible
+        instead of silent.
         """
+        # A DISTINCT CHAIN ROOT PER RUN, when the caller did not pin one.
+        #
+        # `chain_root_from_seed(b"")` is a constant, so every gate everywhere started the same
+        # chain root — and receipt chains are per-gate-process by ruling, so one
+        # `.sagrada/receipts.jsonl` interleaves several chains that were all labelled
+        # IDENTICALLY. The `chain_scope` disclosure added alongside that ruling tells a reader to
+        # "group by chain_root_hash" to separate them; with a constant root that instruction
+        # separates nothing, and two processes' sequence-0 receipts are indistinguishable from a
+        # fork of one chain. The disclosure was true about the design and false about the data.
+        # A per-run root is what makes it true: chains that are genuinely separate now SAY they
+        # are separate, in a signed field, and the grouping instruction works.
+        #
+        # Only when `seed` is empty. Every deterministic caller pins its own seed
+        # (`seed=b"migrate-before"`, `b"payments-lite@7c2f1a3"`, crux's `CHAIN_SEED`, the golden
+        # vectors) and must keep producing byte-identical output — pinning a seed is exactly how
+        # a caller says "this run is meant to be reproducible", and that stays honoured.
+        if not seed:
+            seed = os.urandom(32)
         sk, _pub, created = K.load_or_create(repo_root)
-        K.ensure_gitignored(repo_root)
-        gate = cls(sk, seed=seed, operator_version=operator_version, key_tier="repo")
+        safety = K.ensure_gitignored(repo_root)
+        # The exposure signal is `tracked OR in_history`, NOT the broader `safe`.
+        # `ensure_gitignored` reports `safe=False` for several unrelated reasons — chiefly "not
+        # a git work tree" (`ignored is None`), where there is no version control for the key to
+        # have leaked INTO, so the key is not exposed at all; keying the stamp on `safe`
+        # mislabelled every non-git working directory as compromised. The two real exposures
+        # are: `tracked` — the key is in the current index; and `in_history` — it was committed
+        # and later removed from the index but is still a reachable blob in the pack, which
+        # `tracked` alone misses (the `git add` then `git rm --cached` path a round-5 reviewer
+        # flagged). Either means the private key is readable by anyone who clones, gitignore is
+        # powerless over it, and authorship can no longer be trusted — so either downgrades the
+        # tier. (A key that is merely committable-but-not-yet-committed is a risk, not a
+        # realized exposure, and firing on it would also catch the no-git case.)
+        exposed = isinstance(safety, dict) and (
+            safety.get("tracked") is True or safety.get("in_history") is True)
+        tier = "repo-exposed" if exposed else "repo"
+        gate = cls(sk, seed=seed, operator_version=operator_version, key_tier=tier)
         gate.key_created = created
         gate.repo_root = repo_root
+        gate.key_safety = safety
         return gate
 
     @property
@@ -93,6 +163,13 @@ class PreflightGate:
         # digested the two would stop meeting and a legitimate deploy would HALT. Uniform on
         # both sides is the only arrangement where the verdict is provably unchanged.
         beliefs = C.redact_belief_secrets(beliefs)
+        # Both sides are now in one form per entity, or the gate refuses. The two redaction
+        # passes share a `satisfies` carve-out, but a belief that arrived ALREADY digested
+        # (extractors.from_env_text digests `.env` at read time) can still meet a plaintext
+        # assert when the same entity also carries a version rule. `conflict()` compares raw,
+        # so that would sign a receipt whose two recorded strings are not the same KIND of
+        # value — a HALT nobody can act on. Refuse to mint instead.
+        C.assert_redaction_symmetry(beliefs, action)
         beliefs = C.expand_sibling_bans(beliefs)
         beliefs = C.expand_unresolved_guards(beliefs)
         C.validate_beliefs(beliefs)
@@ -134,32 +211,38 @@ class PreflightGate:
             }
             post_root = pre_root                      # checkpoint, not a mutation
 
-        unsigned = R.build_receipt(
-            decision=decision,
-            beliefs=belief_records,
-            action={"tool": action.tool, "asserts": dict(action.asserts), "resource": action.resource},
-            pre_state_root=pre_root,
-            post_state_root=post_root,
-            prev_receipt_hash=self._prev_hash,
-            chain_root_hash=self._chain_root,
-            sequence_number=self._sequence,
-            operator_version=self.operator_version,
-            key_tier=self.key_tier,
-            unevaluated=C.unevaluated_constraints(beliefs, action),
-        )
-        if extra_top_level:
-            # Additive top-level fields (the lock's `policy` block, one-shot
-            # `policy_drift`): signed alongside, ignored by every recompute
-            # (er1.schema.json additionalProperties: true), and present ONLY when a
-            # lock is in force — no-lock receipts stay byte-identical.
-            for k, v in extra_top_level.items():
-                unsigned.setdefault(k, v)
-        signed = R.sign(unsigned, self._sk)
+        # THE CHAIN TRANSACTION — read head, mint against it, advance — under one lock so
+        # concurrent callers cannot read the same _prev_hash/_sequence and fork the chain.
+        # unevaluated_constraints() is computed OUTSIDE the lock (it depends only on the
+        # inputs, not on chain state) to keep the held section to the read-mint-advance span.
+        unevaluated = C.unevaluated_constraints(beliefs, action)
+        with self._chain_lock:
+            unsigned = R.build_receipt(
+                decision=decision,
+                beliefs=belief_records,
+                action={"tool": action.tool, "asserts": dict(action.asserts), "resource": action.resource},
+                pre_state_root=pre_root,
+                post_state_root=post_root,
+                prev_receipt_hash=self._prev_hash,
+                chain_root_hash=self._chain_root,
+                sequence_number=self._sequence,
+                operator_version=self.operator_version,
+                key_tier=self.key_tier,
+                unevaluated=unevaluated,
+            )
+            if extra_top_level:
+                # Additive top-level fields (the lock's `policy` block, one-shot
+                # `policy_drift`): signed alongside, ignored by every recompute
+                # (er1.schema.json additionalProperties: true), and present ONLY when a
+                # lock is in force — no-lock receipts stay byte-identical.
+                for k, v in extra_top_level.items():
+                    unsigned.setdefault(k, v)
+            signed = R.sign(unsigned, self._sk)
 
-        # advance the chain
-        self._prev_hash = R.receipt_hash(signed)
-        self._sequence += 1
-        return signed
+            # advance the chain
+            self._prev_hash = R.receipt_hash(signed)
+            self._sequence += 1
+            return signed
 
     @staticmethod
     def is_halt(receipt: dict) -> bool:

@@ -37,20 +37,46 @@ def _reencode(rec, field, encoder):
     return out
 
 
-@pytest.mark.parametrize("field", ["signature", "public_key"])
-def test_padded_reencoding_is_refused(signed, field):
-    rec = _reencode(signed, field, lambda raw: base64.urlsafe_b64encode(raw).decode())
-    if rec["signature"][field] == signed["signature"][field]:
-        pytest.skip("no padding for this length")
-    assert not R.verify_signature(rec)
+def _mint_until(tmp_path_factory, field, encoder, tries=64):
+    """Mint receipts until the alternate encoding actually DIFFERS from the canonical one.
+
+    Both of these tests used to `pytest.skip` when the freshly generated key happened not
+    to exercise the case — no `+/` in its base64, or a length that needs no padding. That
+    made coverage a coin flip: the suite reported green on runs where the malleability
+    check never ran. Since the only thing standing between us and a re-run of that defect
+    is this file, it retries instead of standing down. A skip here would be the same class
+    of quiet self-disabling the gate work spent seven rounds removing.
+    """
+    for _ in range(tries):
+        d = tmp_path_factory.mktemp("mal")
+        (d / "decisions.sagrada").write_text("ban lib:boto3\n")
+        rec = RepoGate(d, operator_version="test/0.0").check(
+            "write_file", {"content": "import boto3\n", "path": "b.py"}
+        )
+        assert R.verify_signature(rec)
+        alt = _reencode(rec, field, encoder)
+        if alt["signature"][field] != rec["signature"][field]:
+            return rec, alt
+    raise AssertionError(
+        f"no key in {tries} tries produced a differing re-encoding for {field!r} — "
+        "the generator or the encoding changed; this test can no longer see its case"
+    )
 
 
 @pytest.mark.parametrize("field", ["signature", "public_key"])
-def test_standard_alphabet_reencoding_is_refused(signed, field):
-    rec = _reencode(signed, field, lambda raw: base64.b64encode(raw).decode().rstrip("="))
-    if rec["signature"][field] == signed["signature"][field]:
-        pytest.skip("this key has no +/ characters — try another")
-    assert not R.verify_signature(rec)
+def test_padded_reencoding_is_refused(tmp_path_factory, field):
+    _, alt = _mint_until(
+        tmp_path_factory, field, lambda raw: base64.urlsafe_b64encode(raw).decode()
+    )
+    assert not R.verify_signature(alt)
+
+
+@pytest.mark.parametrize("field", ["signature", "public_key"])
+def test_standard_alphabet_reencoding_is_refused(tmp_path_factory, field):
+    _, alt = _mint_until(
+        tmp_path_factory, field, lambda raw: base64.b64encode(raw).decode().rstrip("=")
+    )
+    assert not R.verify_signature(alt)
 
 
 def test_wrong_length_is_refused(signed):

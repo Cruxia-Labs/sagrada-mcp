@@ -79,28 +79,29 @@ def _escape(s: str) -> str:
     return "".join(out)
 
 
+_MAX_SAFE_INT = 2 ** 53 - 1
+
+
 def _number(n) -> str:
+    # Integers only, aligned to the PUBLISHED er1_verify._number and to the producer's
+    # chain_receipt_core canonicaliser. This copy used to emit non-integer floats via a
+    # repr-to-ECMAScript normaliser — the same buggy one the producer carried — so it
+    # AGREED with the producer and DISAGREED with the frozen spec verifier on `1e20`,
+    # `1e16`, `1.5e300`: a second verifier that ratifies bytes the real spec rejects is
+    # worse than no second verifier. A number that is not an exactly-representable integer
+    # is refused, so this verifier recomputes the same verdict er1_verify does on every
+    # receipt the producer can now mint.
     if isinstance(n, bool):
         return "true" if n else "false"
     if isinstance(n, int):
+        if abs(n) > _MAX_SAFE_INT:
+            raise ValueError("integer outside the exactly-representable range")
         return str(n)
-    if math.isnan(n) or math.isinf(n):
-        raise ValueError("non-finite number")
-    if n == 0.0:
-        return "0"
-    if float(n).is_integer() and abs(n) < 1e16:
-        return str(int(n))
-    s = repr(n)
-    if "e" in s or "E" in s:
-        mant, _, exp = s.partition("e") if "e" in s else s.partition("E")
-        sign = ""
-        if exp.startswith("+"):
-            exp = exp[1:]
-        if exp.startswith("-"):
-            sign, exp = "-", exp[1:]
-        exp = exp.lstrip("0") or "0"
-        s = f"{mant}e{sign}{exp}"
-    return s
+    if isinstance(n, float):
+        if n.is_integer() and abs(n) <= _MAX_SAFE_INT:
+            return str(int(n))
+        raise ValueError("non-integral number is not canonicalizable (integers only)")
+    raise TypeError(f"cannot canonicalize number of type {type(n)}")
 
 
 def _canon(v: Any) -> str:
@@ -374,8 +375,74 @@ def verify_signature(receipt: dict) -> bool:
 
 
 def verify(receipt: dict) -> dict:
+    """VERIFIED or FAILED — never a traceback.
+
+    This file's own docstring advertises "drop this on any machine that never touched the
+    Sagrada codebase", and `verifier.py` states the rule outright at its `_check` helper: a
+    verifier that runs on receipts strangers produce must turn EVERY adversarial input into
+    a FAILED verdict. Only `_MalformedRule` was caught here, so 4 of 10 hostile probes
+    crashed instead — a JSON array where an object was expected, `action` as a string,
+    `decision` as null (all `AttributeError` on `receipt.get`), and a belief value of
+    `Infinity`, which `json.loads` accepts from a file by default and `canonical_json`
+    refuses (`ValueError: non-finite number`). The exit code was still 1, so a CI wrapper
+    failed closed — but a human reading a traceback cannot tell "the receipt is bad" from
+    "my machine is bad", and that distinction is the entire reason this file exists.
+
+    er1-verify returns a `malformed receipt: …` line on the same inputs; so does
+    `verifier.py`. This now does too, in the same shape."""
+    try:
+        return _verify(receipt)
+    except Exception as exc:            # noqa: BLE001 — failure to compute IS a failure
+        # Deliberately last, not instead of the explicit shape checks below: a specific
+        # error message is more use to whoever holds the receipt. This is the floor under
+        # them, for the input nobody thought of.
+        return {"ok": False, "recomputed_verdict": None, "checks": {},
+                "errors": [f"malformed receipt: could not verify "
+                           f"({type(exc).__name__}: {exc})"]}
+
+
+def _shape_error(receipt) -> Optional[str]:
+    """The structural preconditions this verifier indexes into, checked before it does.
+
+    Mirrors what `er1_verify.validate_receipt` checks before `_conflict` runs. Without it
+    `_conflict` did `b["entity"], b["rule"], b["value"]` by direct index and `asserts[ent]`
+    by direct subscript, so a belief missing a field or an `action.asserts` that is an array
+    reached the predicate and raised out of the function."""
+    if not isinstance(receipt, dict):
+        return "receipt is not a JSON object"
+    action = receipt.get("action")
+    if not isinstance(action, dict):
+        return "action must be an object"
+    if not isinstance(action.get("asserts", {}), dict):
+        return "action.asserts must be an object"
+    for key, value in (action.get("asserts") or {}).items():
+        if not isinstance(key, str):
+            return "action.asserts keys must be strings"
+        if isinstance(value, float) and value != value or value in (float("inf"), float("-inf")):
+            return "action.asserts values must be finite"
+    if not isinstance(receipt.get("decision", {}), dict):
+        return "decision must be an object"
+    beliefs = receipt.get("beliefs", [])
+    if not isinstance(beliefs, list):
+        return "beliefs must be an array"
+    for i, b in enumerate(beliefs):
+        if not isinstance(b, dict):
+            return f"beliefs[{i}] must be an object"
+        for fld in ("belief_id", "entity", "rule", "value"):
+            v = b.get(fld)
+            if not isinstance(v, str):
+                return f"beliefs[{i}].{fld} must be a string, got {type(v).__name__}"
+    return None
+
+
+def _verify(receipt: dict) -> dict:
     errs = []
     checks = {}
+
+    shape_err = _shape_error(receipt)
+    if shape_err is not None:
+        return {"ok": False, "recomputed_verdict": None, "checks": {},
+                "errors": [f"malformed receipt: {shape_err}"]}
 
     checks["signature"] = verify_signature(receipt)
     if not checks["signature"]:

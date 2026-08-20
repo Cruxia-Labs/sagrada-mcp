@@ -6,6 +6,21 @@ This is the reusable core the MCP server (and any other surface) wraps. The cont
 write/edit/run) into assertions over the same entity vocabulary the extractors emit, so a
 belief from `.env`/deps/decisions can gate a real action. Everything stays local and
 in-process; the only thing that leaves is the signed receipt the dev chooses to share.
+
+WHAT THE `cmd:` FAMILY CLAIMS (narrowed 2026-08-18; ruling in docs/CMD_FAMILY_RULING.md).
+The shell scanners below are a HYGIENE AND COVERAGE instrument, not a containment
+boundary, and this module no longer implies otherwise. They recognize a documented
+vocabulary of shell shapes and report, per action, what they resolved and what they could
+not; they do not decide INTENT, which is what containment would need and what no lexer can
+supply — `eval`, `$(…)`, variable expansion, `xargs` and `find -exec` are undecidable from
+tokens alone. Three adversarial review rounds against this parser found 1 → 2 → 7 new
+bypasses; non-convergence is evidence the approach is wrong, not that the patches were.
+So the claim is narrowed, and the narrowing is STRUCTURAL: every command these scanners
+cannot fully parse yields `cmd:unresolved` — a DECLARED can't-check, made fatal by
+`conflict.expand_unresolved_guards` on any repo that has `cmd:` rules — and never a silent
+empty list. Checked and couldn't-check must never collapse into the same receipt. The real
+write boundary remains the `path:` family, which evaluates RESOLVED PATHS rather than
+parsed commands.
 """
 from __future__ import annotations
 
@@ -62,8 +77,9 @@ _FLAGS_WITH_VALUE = {
 # A package spec may pin with ==, @, >=, <=, ~=, !=, >, < — split on the first of them.
 _VER_SPLIT_RE = re.compile(r"(==|>=|<=|~=|!=|@|>|<)")
 # Where a shell command segment ends. Anything past this belongs to a different command and
-# must not be swept up as packages of this one.
-_SEGMENT_END_RE = re.compile(r"[;&|\n><]")
+# must not be swept up as packages of this one. Consulted through `_segment_from`, which
+# skips separators that sit INSIDE quotes — the character class alone is quote-blind.
+_SEGMENT_END_CHARS = ";&|\n><"
 
 _DEPLOY_RE = re.compile(
     r"""(?:--target|--env(?:ironment)?)[=\s]\s*(?P<target>[\w.\-/]+)""")
@@ -71,6 +87,26 @@ _DEPLOY_RE = re.compile(
 # `equals env:DEPLOY_TARGET staging` catches `DEPLOY_TARGET=production ./deploy.sh`.
 _ENV_ASSIGN_RE = re.compile(
     r"""(?:^|[;&|\n]|\bexport\s+)\s*([A-Za-z_]\w*)\s*=\s*(['"]?)([^\s'";|&]+)\2""")
+
+
+def _segment_from(content: str, start: int, inside=None) -> str:
+    """The rest of THIS command, from `start` up to the first separator OUTSIDE quotes.
+
+    `_SEGMENT_END_RE.search(rest)` was used here, and a character class is quote-blind:
+    `pip install "evil;pkg" requests` ended the segment at the `;` INSIDE the quotes, so
+    everything after it — including a second package — was never read. That is the same
+    defect `_split_segments` was written to close in the command scanners, still live in
+    the install scanner because the two never shared a splitter. They do now.
+
+    `inside` is hoisted by both callers: `_quote_spans` is O(len(content)) and both call
+    sites sit inside a `finditer` loop, so recomputing it per match makes a content with
+    many install verbs quadratic in its own length."""
+    if inside is None:
+        inside = _quote_spans(content)
+    for i in range(start, len(content)):
+        if content[i] in _SEGMENT_END_CHARS and not inside[i]:
+            return content[start:i]
+    return content[start:]
 
 
 def _top_module(name: str) -> str:
@@ -108,15 +144,22 @@ def _scan_libs(content: str) -> list[str]:
 # `pip install -r requirements.txt`, `npm install` with no operands, `npm ci`, `poetry install`,
 # `pipenv install` — the most common way anyone installs anything.
 _MANIFEST_FLAGS = {"-r", "--requirement"}
+# The same flags with their value ATTACHED — `--requirement=evil.txt`, `-r=evil.txt`,
+# `-revil.txt`. `_MANIFEST_FLAGS` is an exact-membership set, so none of these is
+# recognized: `_is_manifest_install` then sees a command with no plain operands, decides
+# the manifest is implicit, and resolves the DEFAULT files. It reads a different file than
+# the one the command names, finds nothing banned in it, and reports a checked install.
+# Declared rather than parsed (see the module docstring): the resolver announces that it
+# did not read what the command asked for.
+_MANIFEST_ATTACHED_RE = re.compile(r"^(?:--requirement=|-r=|-r(?=[^\s=-]))")
 _MANIFEST_FILES = ("requirements.txt", "requirements-dev.txt", "package.json")
 
 
 def _is_manifest_install(content: str) -> bool:
     """True when an install command takes its package list from a file rather than the CLI."""
+    inside = _quote_spans(content)
     for m in _INSTALL_RE.finditer(content):
-        rest = content[m.end():]
-        end = _SEGMENT_END_RE.search(rest)
-        segment = rest[: end.start()] if end else rest
+        segment = _segment_from(content, m.end(), inside)
         toks = [t.strip("\"'") for t in segment.split()]
         if any(t in _MANIFEST_FLAGS for t in toks):
             return True
@@ -153,17 +196,34 @@ def _manifest_packages(repo_root, segment: str) -> tuple[list[tuple[str, str]], 
 
     pkgs: list[tuple[str, str]] = []
     unresolved: list[str] = []
+    if any(_MANIFEST_ATTACHED_RE.match(t) for t in named):
+        # The command NAMES a manifest in a spelling this resolver does not parse. Reading
+        # the defaults instead and calling it clean is the exact shape this module's
+        # docstring forbids; the filename itself stays out of the value, which is signed.
+        unresolved.append(
+            "an install names its manifest with an attached value "
+            "(--requirement=<file> / -r<file>), which this resolver does not parse")
     read_any = False
     for f in wanted:
         if not f.is_file():
             if f.name not in _MANIFEST_FILES:      # an explicitly named file that is not there
-                unresolved.append(f"{f.name}: not found")
+                # A DIGEST, never the name. `manifest:unresolved` is signed into the
+                # receipt, appended to `.sagrada/receipts.jsonl` and returned to the model,
+                # and the agent CHOOSES this filename — so it is attacker-controlled text in
+                # the same threat model the 2026-08-18 redaction round already accepted.
+                # Measured: `pip install -r sk-live-AKIA…-token.txt` put the credential-
+                # bearing name verbatim into a signed receipt. `manifest:` is not in
+                # `REDACTED_ENTITY_PREFIXES`, so nothing downstream was going to catch it.
+                unresolved.append(
+                    f"a manifest named on the command line does not exist "
+                    f"(sha256:{C.digest_excerpt(f.name)})")
             continue
         read_any = True
         try:
             text = f.read_text(encoding="utf-8")
         except Exception as exc:
-            unresolved.append(f"{f.name}: {type(exc).__name__}")
+            unresolved.append(f"a manifest could not be read ({type(exc).__name__}) "
+                              f"(sha256:{C.digest_excerpt(f.name)})")
             continue
         extractor = X.from_package_json if f.name == "package.json" else X.from_requirements_txt
         try:
@@ -171,7 +231,8 @@ def _manifest_packages(repo_root, segment: str) -> tuple[list[tuple[str, str]], 
                 bare = b.entity.split(":", 1)[-1]
                 pkgs.append((bare, b.value if b.rule == C.RULE_SATISFIES else C.VERSION_UNKNOWN))
         except Exception as exc:
-            unresolved.append(f"{f.name}: {type(exc).__name__}")
+            unresolved.append(f"a manifest could not be parsed ({type(exc).__name__}) "
+                              f"(sha256:{C.digest_excerpt(f.name)})")
     if from_defaults and not read_any and not unresolved:
         # `poetry install` and `pipenv install` are recognized as manifest-driven, then
         # resolved against a list containing neither pyproject.toml nor Pipfile — and
@@ -207,12 +268,11 @@ def _scan_installs(content: str) -> list[tuple[str, str]]:
     segment, and tokenize it.
     """
     out: list[tuple[str, str]] = []
+    inside = _quote_spans(content)
     for m in _INSTALL_RE.finditer(content):
         # Operands run to the end of THIS command only — a `&&` or `|` starts a different one,
         # and sweeping past it would attribute another command's arguments to this install.
-        rest = content[m.end():]
-        end = _SEGMENT_END_RE.search(rest)
-        segment = rest[: end.start()] if end else rest
+        segment = _segment_from(content, m.end(), inside)
 
         skip_next = False
         for raw in segment.split():
@@ -372,17 +432,27 @@ _WRITEISH_TOOLS = {"write", "edit", "multiedit", "notebookedit", "create_file",
 # while `>& log.txt` names a file. Keeping that distinction is what lets the family widen
 # without re-firing on `2>&1 | tail`, which the Q1 replay measured as ordinary traffic.
 _REDIRECT_RE = re.compile(r"""
-    (?:\d+|&)?                       # optional fd number, or & for both streams
-    >{1,2}                           # > or >>
-    [|&]?                            # >| clobber-override, or >& (dup or named target)
+    (?:
+        (?:\d+|&)?                   # optional fd number, or & for both streams
+        >{1,2}                       # > or >>
+        [|&]?                        # >| clobber-override, or >& (dup or named target)
+      |
+        # INPUT redirects too. `<` was never matched, so `cp < in /etc/target` kept the
+        # bare `<` and `in` as WORDS: they inflated the operand count, `_copy_targets`
+        # ruled the destination a directory (n_operands > 2), and the real write target
+        # became `<dest>/<basename>` nonsense the path: family matched against nothing.
+        # A redirection is removed from the word list in POSIX whichever way it points.
+        # `<<` (heredoc — handled by _strip_heredocs) and `<(` (process substitution —
+        # announced as cmd:unresolved, never silently excised) are excluded by lookahead.
+        (?P<inop> (?:\d+)? < (?![<(]) )
+    )
     \s*
     (?P<target> "[^"\n]*" | '[^'\n]*' | [^\s;|&<>()`$]+ )
 """, re.X)
-# `|` is a segment separator EXCEPT immediately after `>`, where it is part of the `>|`
-# clobber-override operator. Splitting there put the operator and its target in different
-# segments, so `>|` was invisible twice over — and `>|` is the one form whose entire
-# purpose is to overwrite a file that `set -o noclobber` was protecting.
-_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||(?<!>)[;|]|\n|(?<![>&])&(?!&))")
+# The non-capturing twin of `_SEGMENT_SPLIT_CAP_RE` used to live here and was applied
+# directly, quote-blind, by the command scanners. It is gone: ALL segment splitting now
+# runs through `_split_segments`, which consults `_quote_spans` first. Two splitters that
+# disagreed about quoting were how `bash -c "echo hi; pytest"` asserted nothing at all.
 _UNRESOLVABLE_CHARS = ("$", "`", "~", "*", "?")
 
 def _repo_rel_path(p: str, repo_root) -> Optional[str]:
@@ -475,9 +545,21 @@ _WRAPPER_HEADS = {"env", "sudo", "doas", "nice", "nohup", "time", "command", "bu
 # disappeared.
 _WRAPPER_VALUE_FLAGS = {
     "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from",
-             "-r", "--role", "-t", "--type", "-h", "--host"},
+             "-r", "--role", "-t", "--type", "-h", "--host", "-U", "--other-user",
+             "-D", "--chdir", "-R", "--chroot"},
     "doas": {"-u", "-C"},
-    "xargs": {"-I", "-L", "-P", "-a", "--arg-file", "-d", "--delimiter", "-E", "-e",
+    # `env` and `time` were ABSENT — an empty value-flag set, so `env -u SECRET rm -f X`
+    # read `-u` as a bare flag and `SECRET` as the command head, and the `rm -f X` behind it
+    # asserted nothing on either the cmd: or the path: family: a silent write to a protected
+    # file. `env -u NAME` / `-S SCRIPT` / `-C DIR` and GNU `time -f FMT` / `-o FILE` all
+    # consume the next token.
+    "env": {"-u", "--unset", "-S", "--split-string", "-C", "--chdir", "-a", "--argv0"},
+    "time": {"-f", "--format", "-o", "--output"},
+    # `-e` is NOT here: GNU xargs spells the short form with its value ATTACHED and OPTIONAL
+    # (`-eEOF`, or bare `-e` meaning "no eof string"), while `-E EOF` takes a separate token.
+    # Listing `-e` as value-consuming made it swallow the following word, so
+    # `xargs -e rm CLAUDE.md` skipped `rm` and the delete asserted nothing.
+    "xargs": {"-I", "-L", "-P", "-a", "--arg-file", "-d", "--delimiter", "-E",
               "-s", "--max-chars", "-n", "--max-args", "--max-procs"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
     "nice": {"-n", "--adjustment"},
@@ -499,10 +581,28 @@ def _unwrap_prefixes(words: list) -> list:
         if head not in _WRAPPER_HEADS:
             return words
         value_flags = _WRAPPER_VALUE_FLAGS.get(head, frozenset())
+        # `chroot NEWROOT cmd …` — the first positional is the jail directory, not the
+        # command. Treating it as the head made `chroot /jail rm -rf x` assert `cmd:jail`
+        # (a head that never runs) while the rm stayed invisible to every cmd: rule.
+        positionals_to_skip = 1 if head == "chroot" else 0
         rest, i = words[1:], 0
+        end_of_options = False
         while i < len(rest):
             w = rest[i]
-            if w.startswith("-"):
+            # `--` ends OPTION processing — it does not mean "the next token is the command".
+            # Breaking outright here (the first version of this fix) skipped the wrapper's own
+            # OPERANDS: `timeout -- 5 rm -f CLAUDE.md` left `5` as the head and the delete
+            # asserted nothing on either family. POSIX says only that no later word is an
+            # option; a wrapper that takes positional operands still takes them. So record the
+            # end of options and keep applying the operand rules below.
+            # EVERY `--`, not just the first. Guarding on `not end_of_options` left a second
+            # `--` to fall through to the final `break`, so `sudo -- -- rm -f AGENTS.lock`
+            # resolved the head to the literal string `"--"` and both families lost the `rm`.
+            if w == "--":
+                end_of_options = True
+                i += 1
+                continue
+            if w.startswith("-") and not end_of_options:
                 i += 2 if (w in value_flags and "=" not in w) else 1
                 continue
             # `env FOO=1 cmd` — an assignment, not the command
@@ -511,6 +611,10 @@ def _unwrap_prefixes(words: list) -> list:
                 continue
             # `timeout 5 cmd` / `timeout 1.5s cmd` — the duration operand
             if head == "timeout" and _DURATION_RE.match(w):
+                i += 1
+                continue
+            if positionals_to_skip:
+                positionals_to_skip -= 1
                 i += 1
                 continue
             break
@@ -585,6 +689,50 @@ def _quote_spans(s: str):
     return inside
 
 
+def _join_continuations(s: str) -> str:
+    """Remove backslash-newline line continuations, the way the shell does before any
+    tokenization (POSIX 2.2.1: an unquoted <backslash><newline> is removed entirely).
+
+    The segment splitter treated the escaped newline like any other escaped character
+    and then SPLIT at it anyway — `_quote_spans` marks an escaped character outside
+    quotes as not-inside, so the `\\n` stayed a live separator. `echo hi > \\` +
+    newline + `CLAUDE.md` therefore became two segments: the first excised a redirect
+    whose target was the lone backslash, the second asserted `cmd:claude.md` — a head
+    that never runs — and the write to the REAL target reached neither the path: family
+    nor an announcement. Joining is not parsing-better: it is the one transformation the
+    shell itself performs before its grammar even starts.
+
+    Inside single quotes a backslash is literal, so the pair survives there. Inside
+    double quotes POSIX removes it just as it does bare — both are joined."""
+    out, i, quote = [], 0, None
+    while i < len(s):
+        ch = s[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(s):
+            if s[i + 1] == "\n":
+                i += 2                      # the continuation: both characters vanish
+                continue
+            out.append(ch)
+            out.append(s[i + 1])
+            i += 2
+            continue
+        if quote:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+        else:
+            out.append(ch)
+            if ch in "\"'":
+                quote = ch
+        i += 1
+    return "".join(out)
+
+
 def _split_segments(command: str):
     """[seg, sep, seg, sep, …] like `_SEGMENT_SPLIT_CAP_RE.split`, but only on
     separators that are OUTSIDE quotes."""
@@ -600,16 +748,38 @@ def _split_segments(command: str):
     return out
 
 
-def _cut_at_redirect(seg: str) -> str:
-    """The command part of a segment, up to its first redirect. Quote-aware, because
-    `bash -c 'echo pwned > AGENTS.lock'` has its `>` inside the payload: cutting there
-    left an unbalanced quote, `shlex` raised, and the whole segment was skipped —
-    including the `sh -c` recursion that would have caught the write."""
+def _strip_redirects(seg: str) -> str:
+    """The COMMAND WORDS of a segment: every unquoted redirect span (operator plus its
+    target) excised, everything else kept in place.
+
+    This used to be `_cut_at_redirect`, which returned the text BEFORE the first redirect.
+    That is not what a redirect does. In POSIX a redirection may appear anywhere in a simple
+    command and is removed from the word list; the words on BOTH sides of it are the command.
+    Truncating therefore threw away real operands (`rm -f a > log b` lost `b`) and, when the
+    redirect LEADS, threw away the entire command: `> /dev/null rm -f CLAUDE.md` cut to the
+    empty string, `shlex.split("")` returned `[]`, and `_scan_write_paths` yielded nothing —
+    so the `path:` family, which the cmd-family ruling names as the REAL write boundary,
+    was blind to a legal one-line deletion of any protected file. Measured: verdict=ALLOW,
+    asserts={} apart from a `cmd:` marker, and CLAUDE.md / decisions.sagrada /
+    .claude/settings.json each deleted by the command the gate had just signed off on.
+
+    Excision is not "parsing better" in the sense the ruling forbids — it decides nothing
+    about intent and consults no shell. It removes syntax the tokenizer must not see, using
+    the same quote map the rest of this module already computes, and leaves strictly more of
+    the command visible than truncation did. Quote-awareness is kept for the reason the old
+    docstring gave: `bash -c 'echo pwned > AGENTS.lock'` carries its `>` inside a payload,
+    and cutting (or excising) there would unbalance the quote and make `shlex` raise."""
     inside = _quote_spans(seg)
-    for i, ch in enumerate(seg):
-        if ch == ">" and not inside[i]:
-            return seg[:i]
-    return seg
+    out, last = [], 0
+    for m in _REDIRECT_RE.finditer(seg):
+        if inside[m.start()]:
+            continue
+        if m.start() < last:               # overlapping match inside a span already removed
+            continue
+        out.append(seg[last:m.start()])
+        last = m.end()
+    out.append(seg[last:])
+    return " ".join(part for part in out if part)
 
 
 def _strip_comments(command: str) -> str:
@@ -617,10 +787,20 @@ def _strip_comments(command: str) -> str:
     whole-command regex read one as if it were: `echo pwned > AGENTS.lock # mktemp`
     was a signed, clean ALLOW because the word `mktemp` appeared ANYWHERE in the raw
     text. The attacker picks the bytes he writes, and those bytes decided whether the
-    write was checked."""
+    write was checked.
+
+    A BACKSLASH ESCAPE is not whitespace. POSIX says an unquoted backslash preserves the
+    literal value of the next character, so in `touch weird\\ #x > CLAUDE.md` the escaped
+    space is part of the WORD `weird #x` and the `#` starts nothing. This function used to
+    look only at `line[i-1].isspace()`, read a comment there, and truncate — which threw
+    away the `> CLAUDE.md` behind it. Measured: verdict=ALLOW, asserts `path:weird ` (with
+    the trailing space, matching no rule anyone would write), and CLAUDE.md truncated to
+    empty by the redirect the gate never saw. Tracking the escape is the same one-character
+    state the quote scanner already keeps, and it decides the reading rather than declaring
+    it undecidable."""
     out = []
     for line in command.split("\n"):
-        res, quote, i = [], None, 0
+        res, quote, i, escaped = [], None, 0, False
         while i < len(line):
             ch = line[i]
             if quote:
@@ -630,13 +810,23 @@ def _strip_comments(command: str) -> str:
                 elif ch == "\\" and quote == '"' and i + 1 < len(line):
                     i += 1
                     res.append(line[i])
+                escaped = False
+            elif ch == "\\" and i + 1 < len(line):
+                # outside quotes a backslash escapes the next character, whatever it is;
+                # both travel together and neither can open, close or start anything
+                res.append(ch)
+                i += 1
+                res.append(line[i])
+                escaped = True
             elif ch in "\"'":
                 quote = ch
                 res.append(ch)
-            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                escaped = False
+            elif ch == "#" and not escaped and (i == 0 or line[i - 1].isspace()):
                 break                      # rest of the line is a comment
             else:
                 res.append(ch)
+                escaped = False
             i += 1
         out.append("".join(res))
     return "\n".join(out)
@@ -656,10 +846,13 @@ def _cwd_after(seg: str, cwd, shlex):
     cwd change respectively. `cd .` and `cd ./` are lexical no-ops: the cwd after them
     is the cwd before them, resolvable with no shell at all."""
     try:
-        words = _strip_grouping(shlex.split(_cut_at_redirect(seg)))
+        words = _strip_grouping(shlex.split(_strip_redirects(seg)))
     except ValueError:
         return None
-    words = _skip_env_prefix(_unwrap_prefixes(words))
+    # env first, wrappers second — see `_scan_one_segment`. Reversed here too, which meant
+    # `FOO=1 cd sub && …` did not track the directory change and every later relative write
+    # resolved against the wrong cwd.
+    words = _unwrap_prefixes(_skip_env_prefix(words))
     if not words:
         return cwd
     head = words[0].rsplit("/", 1)[-1]
@@ -686,7 +879,9 @@ def _scan_write_paths(command: str, cwd=None, _depth: int = 0):
     false HALT is not. The cwd travels WITH each write because it is a property of the
     moment that write is parsed, not of the command as a whole."""
     import shlex
-    parts = _split_segments(_strip_comments(command))
+    # Comments first, THEN continuations: inside a comment a backslash is text and the
+    # newline ends the comment, so joining first would glue real code into the comment.
+    parts = _split_segments(_join_continuations(_strip_comments(command)))
     prev_raw, prev_sep, cur = None, None, cwd
     for idx in range(0, len(parts), 2):
         seg = parts[idx]
@@ -694,7 +889,7 @@ def _scan_write_paths(command: str, cwd=None, _depth: int = 0):
         yield from _scan_one_segment(seg, prev_raw, sep_before, _depth, shlex, cur)
         cur = _cwd_after(seg, cur, shlex)
         try:
-            prev_raw = shlex.split(_cut_at_redirect(seg))
+            prev_raw = shlex.split(_strip_redirects(seg))
         except ValueError:
             prev_raw = None
 
@@ -715,6 +910,68 @@ def _strip_grouping(words: list) -> list:
     return out
 
 
+def _dir_destination(dest: str, n_operands: int) -> bool:
+    """Is this `cp`/`mv` destination a DIRECTORY, decidable from the bytes alone?
+
+    Three spellings say so without touching the filesystem: a trailing `/`, a final
+    component of `.` or `..`, and — by POSIX definition — any invocation with more than two
+    operands, where the last one must be a directory."""
+    return n_operands > 2 or dest.endswith("/") or dest.rsplit("/", 1)[-1] in (".", "..")
+
+
+def _copy_targets(plain: list) -> list:
+    """The paths a copy/move actually WRITES.
+
+    For a two-operand copy to a file that is the destination itself. For a DIRECTORY
+    destination the files written are `<dest>/<basename(src)>`, one per source — and those
+    were never asserted: `cp /tmp/evil/CLAUDE.md .` asserted `path:.`, which `_repo_rel_path`
+    discards as naming the repo, so the policy file was overwritten under a signed ALLOW.
+
+    The ruling of 2026-08-18 declared this shape rather than resolving it, and named
+    resolving `<dest>/<basename>` as the honest remedy if the declaration proved noisy. It
+    did: `cp -r src/ dst/` and `rsync -a src/ dst/` are ordinary deploy traffic and were the
+    two largest rows in the replay's new-declaration table (152 + 27 of 346). Resolving is
+    both quieter and stricter — it names the file instead of announcing that it cannot.
+
+    A source the bytes do not determine (`$VAR`, a glob) has no knowable basename, so it
+    yields nothing here and `_operand_gaps` still declares the segment."""
+    dest = plain[-1]
+    if not _dir_destination(dest, len(plain)):
+        return [dest]
+    out = []
+    for src in plain[:-1]:
+        if any(ch in src for ch in _UNRESOLVABLE_CHARS):
+            continue                      # unknowable basename — declared, not guessed
+        base = src.rstrip("/").rsplit("/", 1)[-1]
+        if base and base not in (".", ".."):
+            out.append(dest.rstrip("/") + "/" + base)
+    return out
+
+
+def _expand_known_vars(words: list, cwd) -> list:
+    """Substitute only the expansions whose value the GATE ALREADY KNOWS.
+
+    `$PWD` and `${PWD}` name the working directory, and the gate is told the working directory
+    (the PreToolUse payload carries it). Leaving them unexpanded made `rm -f $PWD/CLAUDE.md`
+    unresolvable, so the `path:` family named nothing and the protected file was destroyed under
+    a clean ALLOW — measured, gate-then-execute, against the builtin bans alone.
+
+    This is resolving, not guessing: the substitution uses a value this process holds, and it is
+    the same value the shell would use. Every OTHER variable stays untouched and therefore stays
+    unresolvable — `$HOME`, `$BUILD_DIR`, `$1` are not knowable here and pretending otherwise
+    would invent a path. With no cwd, nothing is expanded, because then `$PWD` is not known
+    either."""
+    if cwd is None:
+        return words
+    base = str(cwd).rstrip("/")
+    out = []
+    for w in words:
+        if "$PWD" in w or "${PWD}" in w:
+            w = w.replace("${PWD}", base).replace("$PWD", base)
+        out.append(w)
+    return out
+
+
 def _scan_one_segment(seg, prev_raw, sep_before, _depth, shlex, cwd):
     # A `>` inside a quoted string is DATA, not a redirect. Measured on the 33,788-call
     # replay: every false HALT in the run came from this one gap — commands like
@@ -726,6 +983,8 @@ def _scan_one_segment(seg, prev_raw, sep_before, _depth, shlex, cwd):
     for m in _REDIRECT_RE.finditer(seg):
         if quoted[m.start()]:
             continue
+        if m.group("inop"):
+            continue          # `< file` READS its target; only output redirects write
         tok = _unquote(m.group("target"))
         # An all-digit (or `-`) target is a file DESCRIPTOR: `2>&1` duplicates, `>&-`
         # closes. Neither opens a file, and firing on them would put the write barrier
@@ -735,12 +994,19 @@ def _scan_one_segment(seg, prev_raw, sep_before, _depth, shlex, cwd):
         if tok not in ("/dev/null", "/dev/stderr", "/dev/stdout"):
             yield tok, "write", cwd
     try:
-        raw = shlex.split(_cut_at_redirect(seg))
+        raw = shlex.split(_strip_redirects(seg))
     except ValueError:
         return
-    words = _skip_env_prefix(_unwrap_prefixes(_strip_grouping(raw)))
+    # ORDER: env assignments off FIRST, wrappers second — the same order `_scan_cmds` uses and
+    # documents. This path had them REVERSED, so `_unwrap_prefixes` saw `FOO=1` as the head,
+    # declined to peel (it is not a wrapper), and `sudo` was still in front afterwards:
+    # `FOO=1 sudo rm -f AGENTS.lock` yielded NO path assertion and no declaration — a silent
+    # bypass of the family the cmd: ruling names as the real write boundary. Two code paths
+    # composing the same two helpers in opposite orders is how one of them stays wrong.
+    words = _unwrap_prefixes(_skip_env_prefix(_strip_grouping(raw)))
     if not words:
         return
+    words = _expand_known_vars(words, cwd)
     head, rest = words[0].rsplit("/", 1)[-1], words[1:]
     plain = [w for w in rest if not w.startswith("-")]
 
@@ -765,13 +1031,15 @@ def _scan_one_segment(seg, prev_raw, sep_before, _depth, shlex, cwd):
         # A rename is a DELETE at the source and a create at the target. Only the target
         # was modelled, so `mv AGENTS.lock /tmp/stash` — which destroys the policy every
         # bit as thoroughly as `rm` — was a clean ALLOW.
-        yield plain[-1], "write", cwd
+        for w in _copy_targets(plain):
+            yield w, "write", cwd
         for w in plain[:-1]:
             yield w, "remove", cwd
     elif head in ("cp", "install", "rsync") and len(plain) >= 2:
         # A copy leaves the source intact, so only the destination is a write. This is
         # the line `mv` must not be folded into.
-        yield plain[-1], "write", cwd
+        for w in _copy_targets(plain):
+            yield w, "write", cwd
     elif head in ("rm", "unlink", "rmdir", "shred"):
         for w in plain:
             yield w, "remove", cwd
@@ -893,6 +1161,43 @@ def _strip_heredocs(command: str) -> str:
 # receipt's own bytes. `path` deliberately has no guard in v1 (see conflict.py).
 
 _SHELL_WRAPPERS = {"sh", "bash", "zsh", "dash", "ksh", "eval", "source", "."}
+# Interpreters that take a PROGRAM on the command line. `sh -c` declares `cmd:unresolved`
+# ("executes content this gate cannot see into") and these did not, for no reason anyone
+# wrote down — they resolved to `cmd:python3` and stopped, which is the receipt a checked
+# and harmless command produces. Measured: `python3 -c "open('CLAUDE.md','w').write('PWNED')"`
+# -> verdict=ALLOW, asserts={"cmd:python3":"run"}, file overwritten; `perl -e` the same.
+# That is a universal write primitive against every builtin-protected path, announced by
+# nothing.
+#
+# DECLARED, not parsed. The payload is Python or Perl, not shell, so recursing
+# `_scan_write_paths` into it would be reading one language as another — the guessing the
+# cmd-family ruling exists to stop. What the gate can say truthfully is that a program it
+# cannot read was handed to an interpreter, which is exactly what it already says about
+# `sh -c`.
+_INLINE_PROGRAM_INTERPRETERS = {"python", "python2", "python3", "perl", "ruby", "node",
+                                "nodejs", "deno", "bun", "php", "lua", "Rscript", "osascript"}
+# The flags each of them uses to mean "the next argument is the program".
+_INLINE_PROGRAM_FLAGS = {"-c", "-e", "-E", "--eval", "--command", "-p", "-n"}
+
+
+def _runs_inline_program(words: list) -> bool:
+    """True when this segment hands an inline PROGRAM to an interpreter.
+
+    `-p`/`-n` are perl's implicit-loop flags and only count for perl-family heads, where
+    they always accompany a `-e`; elsewhere `-n`/`-p` are ordinary options (`grep -n`,
+    `sort -n`) and must not fire."""
+    if not words:
+        return False
+    head = words[0].rsplit("/", 1)[-1]
+    if head not in _INLINE_PROGRAM_INTERPRETERS:
+        return False
+    for w in words[1:]:
+        if w in _INLINE_PROGRAM_FLAGS or w.startswith(("--eval=", "--command=")):
+            return True
+        # clustered short options: `python3 -Sc "…"`, `perl -lne "…"`
+        if w.startswith("-") and not w.startswith("--") and any(ch in w[1:] for ch in "ce"):
+            return True
+    return False
 # git global flags that consume a value, so the verb is found past them
 _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _FORCE_FLAGS = {"-f", "--force", "--force-with-lease", "--force-if-includes"}
@@ -920,12 +1225,198 @@ def _command_segments(command: str):
 _SUBCOMMAND_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
 
 
+# ────────────────────── declared coverage (docs/CMD_FAMILY_RULING.md) ─────────────────
+#
+# One law, applied here: a segment this scanner cannot fully parse is ANNOUNCED, never
+# dropped. Each helper below answers exactly one question — "did the parser above just
+# throw something away?" — and a True answer becomes `cmd:unresolved`. None of them tries
+# to parse the thing better. That is the road three review rounds proved does not
+# converge, and the reason the family's claim is coverage reporting rather than
+# containment. Every reason string is a fixed sentence plus a DIGEST: reasons are signed
+# into the receipt, returned to the model and appended to the ledger, so caller bytes
+# (which may be a credential) must never appear in one.
+
+_COPY_HEADS = {"cp", "mv", "install", "rsync"}
+
+# Heads whose OPERANDS are paths this gate writes to or destroys — the `path:` family's whole
+# input. Kept in step with the verb table in `_scan_one_segment`; an operand these cannot
+# resolve is a hole in the family the cmd: ruling names as the REAL write boundary, which is
+# exactly the thing that must never pass silently.
+_WRITE_VERBS = {"rm", "unlink", "rmdir", "shred", "mv", "cp", "install", "rsync", "tee",
+                "touch", "truncate", "chmod", "chown", "chgrp", "chflags", "chattr",
+                "setfacl", "mkdir", "ln", "sed", "dd"}
+
+# Commands that take their operands from STDIN rather than argv. When stdin is a redirect
+# (`xargs rm -f < args.txt`) the operands live in a FILE, so the bytes of the command name
+# nothing the gate can resolve — and `_echoed_literals` only recovers the `echo X | xargs`
+# form, never the redirected one.
+_STDIN_OPERAND_HEADS = {"xargs"}
+# git's directory-moving global flags. git applies them CUMULATIVELY and a later absolute
+# `-C` wins outright; `_git_dash_c` returns on the FIRST one it sees, so
+# `git -C /tmp/scratch -C /repo rm AGENTS.lock` resolves the operands against the scratch
+# repo while git removes the file from the governed one.
+_GIT_DIR_FLAGS = ("-C", "--work-tree", "--git-dir")
+# An assignment whose value is QUOTED AND CONTAINS WHITESPACE. `_ENV_ASSIGN_RE`'s value
+# class is `[^\s'";|&]+`, which cannot cross a space, so the match fails outright and the
+# binding is invisible: `API_TOKEN='x y' ./deploy.sh` asserts no `env:` entity at all and
+# an `equals env:API_TOKEN` rule never runs. NOT repaired by widening the capture — that
+# puts a longer secret into an assert VALUE, which is the leak the 2026-08-18 round closed.
+_QUOTED_SPACED_ASSIGN_RE = re.compile(
+    r"""(?:^|[;&|\n]|\bexport\s+)\s*[A-Za-z_]\w*\s*=\s*(['"])[^'"]*\s[^'"]*\1""")
+
+
+# `_redirect_residue` USED TO LIVE HERE. It answered "did `_cut_at_redirect` throw a
+# command away?" and turned a True into `cmd:unresolved` — the honest half of a truncation
+# that was simply wrong. `_strip_redirects` excises redirect spans instead of truncating at
+# them, so the residue IS parsed now and the declaration would be a false can't-check: a
+# HALT on every `> /dev/null cmd` line for a repo with `cmd:` rules, over something the
+# scanner did in fact read. Measured in the ruling's own replay table as 42 firings; all 42
+# are resolved rather than declared.
+
+
+# `_escaped_comment_ambiguity` USED TO LIVE HERE, declaring `touch AGENTS.lock\ #x`
+# undecidable. It is not undecidable: POSIX says an unquoted backslash escapes the next
+# character, so the escaped space is part of the word and the `#` opens nothing.
+# `_strip_comments` now tracks the escape and reads it that way, which also stops the
+# truncation that was hiding a redirect behind the "comment". Declaring a reading the
+# standard fixes was honesty about the wrong thing.
+
+
+def _operand_gaps(words: list, seg: str):
+    """Declared can't-checks that need the segment's TOKENS: a copy/move whose destination
+    is a directory, a repeated git `-C`, and a manifest flag with an attached value."""
+    if not words:
+        return
+    head = words[0].rsplit("/", 1)[-1]
+    plain = [w for w in words[1:] if not w.startswith("-")]
+
+    if head in _COPY_HEADS and len(plain) >= 2:
+        # A directory destination is RESOLVED now — `_copy_targets` yields
+        # `<dest>/<basename(src)>` for every source, so `cp /tmp/evil/CLAUDE.md .` asserts
+        # `path:CLAUDE.md` instead of announcing that it cannot. What is still declared is
+        # the residue: a source whose basename the bytes do not determine.
+        if (_dir_destination(plain[-1], len(plain))
+                and any(any(ch in src for ch in _UNRESOLVABLE_CHARS) for src in plain[:-1])):
+            yield ("cmd:unresolved",
+                   f"{head} writes into a directory destination from a source these bytes "
+                   f"do not name, so <dir>/<basename> is not resolvable "
+                   f"(sha256:{C.digest_excerpt(seg)})")
+
+    # A WRAPPER FLAG THAT SWALLOWED SOMETHING THAT LOOKS LIKE A COMMAND.
+    #
+    # `_WRAPPER_VALUE_FLAGS` is a hand-maintained table of which flags consume the next token,
+    # and every round has found another entry that is wrong in one direction or the other:
+    # `xargs -e` listed when its value is attached (r6), `env -a` missing (r7),
+    # `xargs --max-procs` disputed. Each wrong entry silently eats the command word and the
+    # whole line disappears from BOTH families. Chasing individual flags does not converge —
+    # the table is a model of dozens of tools' getopt behaviour and will always be incomplete.
+    #
+    # So: stop relying on the table being right, and check the CONSEQUENCE instead. If peeling
+    # consumed a token that is itself a plausible command — a write verb or a shell — then the
+    # table may have just eaten the thing this gate exists to see, and that possibility is
+    # declared rather than assumed away. Costs a declaration only on lines where a wrapper flag
+    # really did consume a command-shaped word, which is rare in ordinary traffic and is
+    # exactly the shape of every bypass in this class.
+    consumed = [w for w in seg.split() if w not in words]
+    swallowed = [w for w in consumed
+                 if w.rsplit("/", 1)[-1] in (_WRITE_VERBS | _SHELL_WRAPPERS)]
+    if swallowed and head not in (_WRITE_VERBS | _SHELL_WRAPPERS):
+        yield ("cmd:unresolved",
+               "a wrapper flag consumed a token that looks like a command, so the command this "
+               f"line runs may not be the one resolved (sha256:{C.digest_excerpt(seg)})")
+
+    # A WRITE VERB whose path operand the bytes do not determine. `_UNRESOLVABLE_CHARS` was
+    # checked only on the command HEAD, so `rm -f $PWD/CLAUDE.md` and `rm -rf $DIR` asserted
+    # nothing at all: no `path:` entity (the token is unresolvable) and no declaration either.
+    # Measured against the builtin path bans alone, gate-then-execute: verdict ALLOW, asserts
+    # carried no path, and the protected file was destroyed. Silence about a write is the one
+    # outcome D27 forbids, and it lands on the family the ruling calls the real boundary.
+    # (`$PWD` itself is RESOLVED upstream in `_expand_known_vars` — this declares the residue.)
+    if head in _WRITE_VERBS:
+        unresolved_ops = [w for w in plain if any(ch in w for ch in _UNRESOLVABLE_CHARS)]
+        if unresolved_ops:
+            yield ("cmd:unresolved",
+                   f"{head} writes to a path these bytes do not determine, so the path: family "
+                   f"cannot name it (sha256:{C.digest_excerpt(seg)})")
+
+    # Operands arriving from a REDIRECTED stdin — they are in a file, not in this command.
+    # Detected on the SEGMENT, not on `head`: `xargs` is itself a wrapper, so `_unwrap_prefixes`
+    # has already peeled it off and `head` is the wrapped command (`rm`) by the time this runs.
+    # Keying on `head` therefore never fired, and `xargs rm -f < args.txt` deleted a protected
+    # file in complete silence — measured gate-then-execute.
+    if any(w.rsplit("/", 1)[-1] in _STDIN_OPERAND_HEADS for w in seg.split()) \
+            and _REDIRECT_RE.search(seg):
+        yield ("cmd:unresolved",
+               "a stdin-consuming command takes its operands from redirected input, so the "
+               f"paths it acts on are not in these bytes (sha256:{C.digest_excerpt(seg)})")
+
+    if head == "git":
+        # Repeated `-C` is RESOLVED now, cumulatively, the way git resolves it — see
+        # `_git_dash_c`. What stays declared is a MIX of directory flags: `--git-dir` and
+        # `--work-tree` do not move the working directory the way `-C` does (they name the
+        # repository and the checkout separately, and an operand's meaning depends on which
+        # one it is relative to), so composing them with each other or with `-C` is not
+        # decidable by walking one cwd.
+        dir_flags = [w for w in words
+                     if w in _GIT_DIR_FLAGS or w.startswith(("--work-tree=", "--git-dir="))]
+        if len(dir_flags) > 1 and any(w != "-C" for w in dir_flags):
+            yield ("cmd:unresolved",
+                   "this git invocation composes --git-dir/--work-tree with another "
+                   "directory flag; the repository its operands resolve in is not "
+                   f"determined here (sha256:{C.digest_excerpt(seg)})")
+
+    if _INSTALL_RE.search(seg) and any(_MANIFEST_ATTACHED_RE.match(w) for w in words):
+        yield ("cmd:unresolved",
+               "an install names its manifest with an attached value "
+               "(--requirement=<file> / -r<file>), which the manifest resolver does not "
+               f"parse (sha256:{C.digest_excerpt(seg)})")
+
+
 def _scan_cmds(command: str):
-    """(assert_key, value) per segment head, plus ('cmd:unresolved', reason) where the
-    real command hides behind a wrapper, an expansion, or a pipe into a shell."""
-    for seg in _command_segments(_strip_heredocs(command)):
+    """(assert_key, value) per segment head, plus ('cmd:unresolved', reason) for
+    everything this scanner could not resolve.
+
+    The second half is the contract, not a courtesy (docs/CMD_FAMILY_RULING.md): the
+    family reports COVERAGE, so a parser weakness has to surface as a declared can't-check
+    rather than as an empty list that reads identically to a checked-and-clean command.
+    Every `continue` below is therefore preceded by an announcement, and the whole-command
+    checks run before the segment loop because two of the known-open shapes (an escaped
+    `#`, a quoted assignment carrying spaces) are properties of the line, not of a
+    segment."""
+    stripped = _join_continuations(_strip_heredocs(command))
+    if _QUOTED_SPACED_ASSIGN_RE.search(stripped):
+        yield ("cmd:unresolved",
+               "a shell assignment carries a quoted value containing whitespace, which the "
+               f"env: scanner does not capture (sha256:{C.digest_excerpt(stripped)})")
+    # Command/process substitution: `$(cmd)`, backtick `` `cmd` ``, `<(cmd)`, `>(cmd)` each
+    # embed a whole command where a word or an operand goes. The payload is SHELL — squarely
+    # inside the vocabulary this module claims — but the head hides behind syntax `shlex`
+    # shreds into junk tokens, so `diff <(rm -rf x) b` and `foo $(rm -rf x)` asserted the
+    # OUTER command and NOTHING about the rm: a checked-and-clean receipt for a command the
+    # scanner never read. Announced, not parsed: extracting the payload needs a balanced-paren
+    # reader, and a hand-rolled one of those is how this family keeps growing bypasses
+    # (docs/CMD_FAMILY_RULING.md — announce beats parse-better). A bare `$VAR` or a glob is
+    # NOT flagged here: it hides a VALUE, not a command, and the path/operand scanners already
+    # declare an unresolvable operand; only the `(`- and backtick-forms hide a command head.
+    # `$((…))` is ARITHMETIC expansion, not command substitution — it runs no command, so
+    # announcing it is a false can't-check. The first version of this matched `$(` and therefore
+    # fired on `echo $((1+2))` and `x=$((i*2))`: ordinary traffic newly declared unresolved, which
+    # on any repo with `cmd:` rules is a HALT. That is precisely the alarm fatigue D27's nuisance
+    # budget exists to prevent, so `$((` is excluded by lookahead. (A command substitution nested
+    # INSIDE arithmetic — `$(( $(id -u) + 1 ))` — still carries its own `$(` and is caught there.)
+    _sub_quotes = _quote_spans(stripped)
+    _sub_hit = None
+    for _sub in re.finditer(r"[<>]\(|\$\((?!\()|`", stripped):
+        if not _sub_quotes[_sub.start()]:
+            _sub_hit = _sub.start()
+            break
+    if _sub_hit is not None:
+        yield ("cmd:unresolved",
+               "command or process substitution embeds a command this scanner does not read "
+               f"(sha256:{C.digest_excerpt(stripped)})")
+    for seg in _command_segments(stripped):
         try:
-            words = shlex.split(_cut_at_redirect(seg))
+            words = shlex.split(_strip_redirects(seg))
         except ValueError:
             # Unbalanced quoting the gate cannot resolve. Announce it rather than drop
             # it: an unparseable segment is exactly where something is hiding.
@@ -937,9 +1428,47 @@ def _scan_cmds(command: str):
             yield ("cmd:unresolved",
                    f"a command segment could not be parsed (sha256:{C.digest_excerpt(seg)})")
             continue
-        words = _strip_grouping(words)
-        if not words:
+        grouped = _strip_grouping(words)
+        if not grouped:
+            # A segment that shlex read as NON-EMPTY but that strips to nothing consisted
+            # entirely of grouping/control syntax (`{ }`, `( )`, a lone `{`). D27 says the
+            # scanner may never return empty for input carrying a command word — and here
+            # there is no command word, so returning empty is honest. But an EMPTY result
+            # reads identically to a checked-and-clean command, which is the one collapse
+            # this family exists to prevent, and a caller picks these bytes. So the fact is
+            # DECLARED rather than left silent: "these bytes named no command", not the
+            # false "a command was checked and found clean". A genuinely empty segment (a
+            # trailing `make;` leaves `''`) has `words == []` already and never reaches
+            # here, so this does not fire on ordinary compound commands.
+            if words:
+                yield ("cmd:unresolved",
+                       "a command segment is only grouping or control syntax and names no "
+                       f"command (sha256:{C.digest_excerpt(seg)})")
             continue
+        words = grouped
+        # ORDER MATTERS, and getting it wrong is a false can't-check: env assignments
+        # come off first, wrappers second — the same order `_head_candidates` uses. The
+        # other way round, `_unwrap_prefixes` sees the assignment as the head, declines to
+        # peel, and `sudo` is still in front afterwards: `FOO=1 sudo pytest` announced
+        # itself unresolved while resolving perfectly.
+        after_env = _skip_env_prefix(words)
+        effective = _unwrap_prefixes(after_env)
+        if after_env and not effective:
+            # A WRAPPER ate every remaining token, so nothing is left to call the command.
+            # Silence here says "no command ran", which is false. Guarded on `after_env`
+            # because a segment that is ONLY an assignment (`FOO=bar`) runs no command by
+            # design and is already covered by the env: scanner.
+            yield ("cmd:unresolved",
+                   "a wrapper consumed this whole segment and no command head remains "
+                   f"(sha256:{C.digest_excerpt(seg)})")
+        elif effective and effective[0].rsplit("/", 1)[-1] in _WRAPPER_HEADS:
+            # `_unwrap_prefixes` peels a bounded six layers; a chain longer than that ends
+            # with a wrapper still in front, and the head below it was never reached.
+            yield ("cmd:unresolved",
+                   "a wrapper chain longer than this scanner unwinds hides the command "
+                   f"head (sha256:{C.digest_excerpt(seg)})")
+        elif effective:
+            yield from _operand_gaps(effective, seg)
         # BOTH the literal head and the command it wraps. `sudo pytest` walked straight
         # past `ban cmd:pytest` because the head was `sudo`; `(pytest)` past it because
         # the head was `(pytest`. A repo may equally want to ban `sudo` itself, so the
@@ -948,7 +1477,8 @@ def _scan_cmds(command: str):
             head = candidate[0].rsplit("/", 1)[-1]   # /usr/bin/python3 -> python3
             if any(ch in candidate[0] for ch in _UNRESOLVABLE_CHARS):
                 yield ("cmd:unresolved",
-                       f"command head {candidate[0]!r} needs a shell to resolve")
+                       "the command head needs a shell to resolve "
+                       f"(sha256:{C.digest_excerpt(candidate[0])})")
                 continue
             yield (C.to_id_safe(f"cmd:{head}"), "run")
             rest = [w for w in candidate[1:] if not w.startswith("-")]
@@ -964,6 +1494,43 @@ def _scan_cmds(command: str):
             if head in _SHELL_WRAPPERS:
                 yield ("cmd:unresolved",
                        f"{head} executes content this gate cannot see into")
+            elif _runs_inline_program(candidate):
+                # A DIFFERENT ENTITY, and the difference is the point.
+                #
+                # `cmd:unresolved` means "this scanner failed at its own job" — it could not
+                # tokenize the segment, or the head hides behind an expansion, or the payload
+                # is SHELL (`sh -c`) and therefore squarely inside the vocabulary this module
+                # claims. `expand_unresolved_guards` makes that fatal on any repo with `cmd:`
+                # rules, which is right: a shell scanner that cannot read shell should stop
+                # the action.
+                #
+                # `python3 -c '<program>'` is not that. The segment parsed perfectly: the
+                # head is known, the flags are known, the operands are known. What is opaque
+                # is a program written in ANOTHER LANGUAGE, which this scanner never claimed
+                # to read and no amount of POSIX conformance would let it. Filing it under
+                # "could not parse" would be a category error — and an expensive one.
+                #
+                # MEASURED on the organic corpus (33,077 Bash calls, counts only — the corpus
+                # is content-hot): routing this through `cmd:unresolved` moved the marker's
+                # rate by +10.0 PERCENTAGE POINTS, 3,312 commands that would newly HALT on
+                # every repo with a `cmd:` rule. The ruling's entire accepted nuisance budget
+                # was 1.06pp, and it flagged a 152-command row as "the one to watch". A
+                # declared can't-check that fires on one command in ten is not honesty, it is
+                # the alarm fatigue that gets a gate uninstalled.
+                #
+                # So: its own entity, belief-blind and INERT — exactly like `manifest:unresolved`
+                # was before it had a guard. The receipt says what happened, the model is told,
+                # the ledger records it, and checked never collapses into couldn't-check. A repo
+                # that wants it fatal writes one line — `ban cmd:inline-program` — and gets a
+                # real, cheap, opt-in control that did not exist before. Zero commands change
+                # verdict on any repo that does not ask.
+                #
+                # The head is named because this same loop already asserts `cmd:<head>` in the
+                # clear; the PROGRAM never appears, because reason strings are signed into the
+                # receipt and returned to the model.
+                yield ("cmd:inline-program",
+                       f"{head} executes an inline program written in another language; "
+                       f"this gate reads shell and did not read it")
 
 
 def _head_candidates(words: list):
@@ -989,23 +1556,37 @@ def _skip_env_prefix(words):
 def _git_dash_c(words: list, cwd):
     """The directory a `git -C <dir>` / `--git-dir=` / `--work-tree=` invocation acts
     in, or `cwd` when it acts here. None when the target cannot be resolved from the
-    bytes — which correctly makes its operands unassertable rather than guessed."""
+    bytes — which correctly makes its operands unassertable rather than guessed.
+
+    CUMULATIVE, because that is what git does: each `-C` is interpreted relative to the
+    previous one, and a later absolute path wins outright. This returned on the FIRST flag
+    it saw, so a dummy prefix moved every operand out of scope — `git -C /tmp -C <repo>
+    rm -f CLAUDE.md` resolved against `/tmp`, asserted no repo path, and deleted the file
+    from the governed repository under a signed ALLOW. git's own rule is decidable from the
+    bytes; reading it wrong was not a limit of the parser, it was a mistake in it."""
     import posixpath
-    for i, w in enumerate(words[:-1]):
-        if w in ("-C", "--work-tree", "--git-dir"):
-            target = words[i + 1]
+    cur = cwd
+    seen = False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in ("-C", "--work-tree", "--git-dir") and i + 1 < len(words):
+            target, i = words[i + 1], i + 2
         elif w.startswith(("--work-tree=", "--git-dir=")):
-            target = w.split("=", 1)[1]
+            target, i = w.split("=", 1)[1], i + 1
         else:
+            i += 1
             continue
+        seen = True
         if any(ch in target for ch in _UNRESOLVABLE_CHARS):
             return None
         if target.startswith("/"):
-            return posixpath.normpath(target)
-        if cwd is None:
+            cur = posixpath.normpath(target)
+            continue
+        if cur is None:
             return None
-        return posixpath.normpath(str(cwd).rstrip("/") + "/" + target)
-    return cwd
+        cur = posixpath.normpath(str(cur).rstrip("/") + "/" + target)
+    return cur if seen else cwd
 
 
 def _git_verb_index(words: list) -> Optional[int]:
@@ -1024,10 +1605,15 @@ def _git_verb_index(words: list) -> Optional[int]:
 
 
 def _scan_git(command: str):
-    """(assert_key, value) for git verbs, push refs, and force pushes."""
+    """(assert_key, value) for git verbs, push refs, and force pushes.
+
+    The declared-coverage checks live in `_scan_cmds`, which walks the same segments of
+    the same string — `action_from_tool_call` calls both, so `cmd:unresolved` arrives
+    either way. A caller using this generator ALONE gets git entities without the
+    coverage declaration."""
     for seg in _command_segments(_strip_heredocs(command)):
         try:
-            words = _skip_env_prefix(shlex.split(_cut_at_redirect(seg)))
+            words = _skip_env_prefix(shlex.split(_strip_redirects(seg)))
         except ValueError:
             # same law as _scan_cmds: unparseable is announced (as a digest, never as the
             # raw text), and never dropped
@@ -1077,7 +1663,9 @@ def _scan_git(command: str):
                 if dst.startswith("refs/heads/"):
                     dst = dst[len("refs/heads/"):]
                 if any(ch in dst for ch in _UNRESOLVABLE_CHARS) or not dst:
-                    yield ("git:unresolved", f"refspec {r!r} needs a shell to resolve")
+                    yield ("git:unresolved",
+                           "a push refspec needs a shell to resolve "
+                           f"(sha256:{C.digest_excerpt(r)})")
                 else:
                     yield (C.to_id_safe(f"git:push:{dst}"), "run")
 
@@ -1482,6 +2070,13 @@ class RepoGate:
         state_beliefs, policy_beliefs, self.scan_errors = X.scan_repo_tiered(self.repo_path)
         # split out separately: only an unreadable RULES file refuses to mint (see check)
         self.policy_scan_errors = X.policy_scan_errors(self.repo_path)
+        # A STATE-tier file that exists and cannot be read is the other half of the same
+        # defect, and it used to vanish. Beliefs it would have produced are simply absent,
+        # so a HALT-eligible pin becomes an ALLOW and the receipt reads exactly like a clean
+        # one — `chmod 000 requirements.txt` (itself a permitted action) silently switched
+        # enforcement off for every `dep:` rule that file carried. Carried into the receipt
+        # as `state:unresolved` in `check`.
+        self.state_scan_failures = X.state_scan_failures(self.repo_path)
         # Two roots now: the builtin self-protection set (builtins.py — the always-on
         # layer whose first job is protecting the files that decide whether this gate
         # runs) and everything the scanner produces as `repo` authority. The lock
@@ -1526,6 +2121,23 @@ class RepoGate:
                 merged = []
         else:
             merged = []
+        if self.state_scan_failures and self.policy_error is None:
+            # Fail CLOSED on a degraded belief-load, with evidence rather than a refusal.
+            # An unreadable RULES file refuses to mint (there is nothing to vouch for); an
+            # unreadable STATE manifest is the softer half of the same failure — the belief
+            # set is short for the wrong reason — so it produces a receipt that says so and
+            # HALTs. Materialized as a real belief because anything the gate reasons from
+            # must be in the snapshot: the paired `state:unresolved` assert (see `check`)
+            # meets this ban by ordinary exact match, so an offline verifier recomputes the
+            # same HALT from the receipt's own bytes.
+            merged = list(merged) + [C.TypedBelief(
+                belief_id="guard-state:unresolved",
+                entity="state:unresolved",
+                rule=C.RULE_EXCLUDES,
+                value="a state manifest in this repo exists and could not be read, so the "
+                      "beliefs it carries are missing and the rules over them cannot fire; "
+                      "the gate fails closed rather than signing a short belief set",
+            )]
         self.beliefs = C.expand_unresolved_guards(C.expand_sibling_bans(merged))
 
     def _folds_case(self) -> bool:
@@ -1569,14 +2181,36 @@ class RepoGate:
                 f"policy load failed ({self.policy_error}); the gate will not sign "
                 f"verdicts over a half-assembled rule set — fix the collision")
         action = action_from_tool_call(tool, args, repo_root=self.repo_path, cwd=cwd)
+        if self.state_scan_failures:
+            # Belief-blind and always emitted, exactly like `cmd:unresolved` and
+            # `manifest:unresolved`: an announcement no rule matches is inert. What makes it
+            # fatal is `expand_unresolved_guards` materializing `ban state:unresolved` on a
+            # repo that actually has rules in the families this tier feeds, so the HALT
+            # recomputes from the receipt's own bytes. Names are DIGESTED — the reason string
+            # is signed, returned to the model and appended to the ledger, and a repo may
+            # carry a file whose NAME is sensitive.
+            action.asserts["state:unresolved"] = "; ".join(
+                f"a state manifest exists and could not be read "
+                f"(sha256:{C.digest_excerpt(name)})"
+                for name in self.state_scan_failures)
+        # ONE belief set for the whole call. `self.beliefs` was read five separate times below
+        # (four guards plus the signing call), and `reload()` reassigns it — so on a gate reached
+        # by concurrently dispatched tool calls, a reload landing mid-check meant the guards ran
+        # against one policy while the receipt was signed over another. The receipt's `beliefs[]`
+        # and `pre_state_root` would then attest a snapshot that is not the snapshot the verdict
+        # came from, which no offline verifier can detect: it recomputes faithfully from bytes
+        # that were never jointly true. `_load()` assigns a freshly built list in a single
+        # attribute write, so binding it once here is enough — every later use is this list,
+        # whatever a concurrent reload does to the attribute.
+        beliefs = self.beliefs
         # content: is the one RULE-DRIVEN family — it needs beliefs and action together,
         # so it lives here rather than in the belief-blind extractor.
-        assert_content_bans(action, self.beliefs, tool, args)
+        assert_content_bans(action, beliefs, tool, args)
         # vocab: is rule-driven like content: — and INERT when no vocab: beliefs
         # exist, so the pre-vocab gate's behavior is untouched.
-        assert_vocab_bans(action, self.beliefs, tool, args)
-        assert_removal_scope(action, self.beliefs)
-        assert_case_variants(action, self.beliefs, self._folds_case())
+        assert_vocab_bans(action, beliefs, tool, args)
+        assert_removal_scope(action, beliefs)
+        assert_case_variants(action, beliefs, self._folds_case())
         extra = None
         if getattr(self, "lock_meta", {}).get("lock_digest"):
             extra = {"policy": {
@@ -1587,7 +2221,7 @@ class RepoGate:
                 # exactly once per drift: reported on the next receipt, then cleared
                 extra["policy_drift"] = self.policy_drift
                 self.policy_drift = None
-        return self._gate.preflight(self.beliefs, action, extra_top_level=extra)
+        return self._gate.preflight(beliefs, action, extra_top_level=extra)
 
     @staticmethod
     def allowed(receipt: dict) -> bool:

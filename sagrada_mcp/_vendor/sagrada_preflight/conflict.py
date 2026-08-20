@@ -26,7 +26,9 @@ by er1-verify) and the PRODUCER-SIDE preparation (``validate_beliefs``, ``normal
 """
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
 from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Optional
 
@@ -80,28 +82,52 @@ def is_redacted(value) -> bool:
     return isinstance(value, str) and value.startswith(SECRET_DIGEST_PREFIX)
 
 
-def _cmp_value(entity, value):
-    # only reached from the RULE_EQUALS branch, so the `satisfies` carve-out above cannot
-    # apply here — equality is order-preserving under digesting either way
-    """The form a value is COMPARED in — digested for secret-bearing entities.
+# `_cmp_value` USED TO LIVE HERE, and `conflict()` called it on both sides of an `equals`.
+# It digested secret-bearing values before comparing and passed an already-digested value
+# through unchanged — which meant `conflict()` read plaintext and `redacted-sha256:<H(plaintext)>`
+# as EQUAL. Neither published verifier does that: `standalone_verify._conflict` and
+# `er1_verify._conflict` compare the two recorded strings raw. So one signed receipt got
+# three answers from three implementations of one predicate, in the PERMISSIVE direction —
+# `sagrada_mcp.server.verify_receipt` returned VERIFIED on bytes `er1-verify` and
+# `er1_verify.mjs` both refuse. The product's entire claim is that a stranger recomputes the
+# same verdict offline; the tool a user reaches for first was the one that was wrong.
+#
+# The predicate is now RAW on both sides, byte for byte, like the two published verifiers.
+# Normalization is a PRODUCER-SIDE and CALLER-SIDE job, done at a named point before the
+# predicate ever runs (`redact_action_secrets` + `redact_belief_secrets` at mint time,
+# `normalize_for_reevaluation` on every path that compares recorded artifacts off the mint
+# path), never guessed from the text inside the comparison.
 
-    Equality is preserved by digesting (equal plaintexts digest equal, unequal digest
-    unequal), so a receipt minted before redaction existed recomputes to the verdict it
-    already carries, and one minted after recomputes to the same verdict a published
-    verifier derives from its two recorded strings."""
-    if not wants_redaction(entity):
-        return value
-    # Idempotent HERE, and only here. Re-evaluation paths compare a LIVE belief (plaintext,
-    # straight off the policy file) against the asserts RECORDED in an old receipt (already
-    # digested) — the revocation sweep invented revocations when this side-stepped that.
-    #
-    # This does not reopen the replay bypass. That attack needed an attacker-supplied value
-    # to reach a comparison un-hashed; the action side is now digested unconditionally at
-    # INGRESS (redact_action_secrets, before the snapshot), so a value that arrives holding
-    # the marker has already been hashed into `redacted-sha256:<hash-of-the-marker-text>`
-    # and can never equal `redacted-sha256:<hash-of-the-plaintext>`. Ingress normalization
-    # is what closes it; this is only about not hashing a final value twice.
-    return value if is_redacted(value) else redact_value(value)
+
+def normalize_for_reevaluation(beliefs, action):
+    """Put both sides of an OFF-MINT comparison into one form. Returns (beliefs, action).
+
+    NEVER on the mint path — `decision.preflight` keeps `redact_action_secrets`, which is
+    deliberately NOT idempotent because the action it normalizes is a live, attacker-chosen
+    tool call. This is the other situation: re-evaluating RECORDED artifacts, where a value
+    may already be digested (an old receipt's asserts, a `.env` belief digested at read time
+    by `extractors.from_env_text`) or may not (a `decisions.sagrada` rule, a fixture row, a
+    caller's probe action). Both spellings arrive on both sides, in every combination:
+
+      revocation sweep   live beliefs (either)   vs  receipt asserts (digested)
+      audit trace        decisions rules (plain) vs  `.env` state (digested)
+      bisect / migrate   scanned beliefs (either) vs caller's action (plain)
+
+    `_cmp_value` used to absorb all of that INSIDE `conflict()` — which is also what made
+    our predicate disagree with `standalone_verify` and `er1-verify` on identical signed
+    bytes, in the permissive direction. The predicate is raw now, so the normalization is
+    here: explicit, idempotent, at a named seam, and changing no signed verdict."""
+    beliefs = redact_belief_secrets(beliefs)
+    asserts = getattr(action, "asserts", None)
+    if not isinstance(asserts, dict):
+        return beliefs, action
+    parsed = _version_parsed_entities(beliefs)
+    out = dict(asserts)
+    for entity, value in list(out.items()):
+        if wants_redaction(entity) and entity not in parsed and not is_redacted(value):
+            out[entity] = redact_value(value)
+    action = replace(action, asserts=out) if is_dataclass(action) else action
+    return beliefs, action
 
 
 def digest_excerpt(text: str) -> str:
@@ -112,20 +138,82 @@ def digest_excerpt(text: str) -> str:
     return _sha256_hex("" if text is None else str(text))[:16]
 
 
+def _version_parsed_entities(beliefs):
+    """Entities whose value a halt-eligible `satisfies` belief PARSES as a version.
+
+    The single source of the carve-out both redaction sides must apply. It used to exist
+    only on the action side, so one `env:` entity could end up with a DIGESTED belief and a
+    PLAINTEXT assert in the same signed receipt — the asymmetry that made `_cmp_value`'s
+    text-sniffing look necessary and that let a receipt be minted into the divergent state
+    in the first place."""
+    return {b.entity for b in beliefs
+            if getattr(b, "halt_eligible", True) and getattr(b, "rule", None) == RULE_SATISFIES}
+
+
 def redact_belief_secrets(beliefs):
     """Digest the VALUES of secret-bearing beliefs, whatever built them.
 
     `excludes` beliefs are left alone: their value is not a compared value (the rule is
     "this entity must not appear at all"), and blanking it would change what the receipt
-    records without protecting anything the action side has not already digested."""
+    records without protecting anything the action side has not already digested.
+
+    The `satisfies` carve-out is applied HERE TOO, on the same entity set
+    `redact_action_secrets` uses. Only one side had it before: `redact_action_secrets` skips
+    an entity a halt-eligible `satisfies` belief reads (digesting it turns a version
+    constraint into an unparseable comparison), while this function digested every `equals`
+    belief unconditionally. One entity carrying both rules therefore reached `conflict()`
+    with a digested belief and a plaintext assert — a mismatch the predicate then had to
+    hide, in the permissive direction, to keep legitimate deploys working.
+
+    Idempotent, on the BELIEF side only. A belief read back out of a receipt
+    (`belief_from_record`) carries no `value_redacted` flag, so the flag alone cannot stop a
+    second digesting — and the re-evaluation callers hand exactly such beliefs to this
+    function. Recognizing the marker in the text is the thing `redact_value` refuses to do
+    on the ACTION side, because that side is attacker-controlled and a value presenting the
+    marker could skip hashing and match a digest anyone can read off a published receipt.
+    A belief value is not that: it is repo-authored policy or an already-signed snapshot,
+    and an author who can write the digest can write the plaintext it stands for.
+    """
+    parsed = _version_parsed_entities(beliefs)
     out = []
     for b in beliefs:
         value = getattr(b, "value", None)
         if (wants_redaction(getattr(b, "entity", "")) and b.rule == RULE_EQUALS
-                and value is not None and not getattr(b, "value_redacted", False)):
+                and getattr(b, "entity", "") not in parsed
+                and value is not None and not getattr(b, "value_redacted", False)
+                and not is_redacted(value)):
             b = replace(b, value=redact_value(value), value_redacted=True)
         out.append(b)
     return out
+
+
+def assert_redaction_symmetry(beliefs, action) -> None:
+    """Refuse to mint when one entity would carry a digested belief and a plaintext assert.
+
+    The carve-out above closes the case where the belief is digested by THIS pass. It cannot
+    close the case where the belief arrived already digested — `extractors.from_env_text`
+    digests `.env` values at read time and marks them `value_redacted`, so an `env:` entity
+    that also carries a halt-eligible `satisfies` belief still ends up digest-vs-plaintext.
+
+    With a raw predicate that is a HALT, not an ALLOW, so it fails safe — but it is a HALT
+    no author can act on, and the receipt would record a comparison between two things that
+    are not the same kind of value. Refuse to mint instead, the same contract an unreadable
+    rules file gets: no receipt, and the caller is told which entity is contradictory."""
+    asserts = getattr(action, "asserts", None)
+    if not isinstance(asserts, dict):
+        return
+    for b in beliefs:
+        entity = getattr(b, "entity", "")
+        if not (wants_redaction(entity) and getattr(b, "rule", None) == RULE_EQUALS):
+            continue
+        if not getattr(b, "halt_eligible", True) or entity not in asserts:
+            continue
+        if is_redacted(getattr(b, "value", "")) != is_redacted(str(asserts[entity])):
+            raise UnverifiableReceipt(
+                f"entity {entity!r} carries both an 'equals' rule and a version rule, so its "
+                f"belief and its assertion are recorded in different forms (one digested, one "
+                f"plaintext) and no verifier can compare them; the gate will not sign that — "
+                f"drop one of the two rules on this entity")
 
 
 def _copy_action(action):
@@ -135,6 +223,12 @@ def _copy_action(action):
         return action
     return replace(action, asserts=dict(asserts)) if is_dataclass(action) else action
 
+
+# How much container-looking `resource` text is worth handing to `json.loads` at all. A resource
+# is a path, a URL or a URN — a few hundred bytes in practice. This bound exists so a caller
+# cannot make the gate do unbounded parsing work on the hot path; anything larger is refused
+# without being parsed, which is the same answer a parsed object would have produced anyway.
+_MAX_RESOURCE_JSON_PROBE = 8192
 
 _URL_USERINFO_RE = re.compile(r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<user>[^/@\s:]+)(:(?P<pw>[^/@\s]*))?@")
 _URL_PATH_RE = re.compile(r"(?P<origin>[a-zA-Z][\w+.-]*://[^/\s?#]+)/(?P<path>[^\s?#]+)")
@@ -193,8 +287,7 @@ def redact_action_secrets(action, beliefs=()):
     asserts = getattr(action, "asserts", None)
     if not isinstance(asserts, dict):
         return action
-    parsed = {b.entity for b in beliefs
-              if getattr(b, "halt_eligible", True) and b.rule == RULE_SATISFIES}
+    parsed = _version_parsed_entities(beliefs)
     for entity in list(asserts):
         if wants_redaction(entity) and entity not in parsed:
             asserts[entity] = redact_value(asserts[entity])
@@ -286,6 +379,15 @@ def _parse_ver(s) -> Optional[tuple]:
     out = []
     for part in text.split("."):
         if not part or not all("0" <= ch <= "9" for ch in part):   # ASCII digits only
+            return None
+        # LENGTH BEFORE int(). CPython refuses to convert a decimal string longer than
+        # `sys.int_info.str_digits_check_threshold` (4300) and raises ValueError doing it — and
+        # that ValueError escaped `conflict()`, propagated out of the gate, and reached the
+        # PreToolUse hook's blanket fail-open, so a `satisfies` rule could be bypassed by an
+        # absurdly long version string. The MAX_SAFE_INT guard below could never fire because
+        # the conversion raised first. Anything past 16 digits already exceeds MAX_SAFE_INT, so
+        # rejecting on length is the same answer arrived at without the conversion.
+        if len(part) > 17:
             return None
         val = int(part)
         if val > MAX_SAFE_INT:      # stay inside the range every verifier compares exactly
@@ -477,20 +579,15 @@ def conflict(beliefs: list, action: ProposedAction) -> Optional[Conflict]:
     MalformedConstraint if a `satisfies` RULE cannot be evaluated — the caller must refuse
     to mint rather than sign a verdict no verifier can confirm (see decision.py).
 
-    Secret-bearing values are digested on BOTH sides here as well as at the producing
-    boundary. This is the choke point every re-evaluation path goes through — the
-    revocation sweep, the audit trace, bisect, swarm, the leaderboard — and each of those
-    compares LIVE beliefs against the asserts recorded in an old receipt. Redacting only
-    at mint time would leave those paths comparing a plaintext belief against a digested
-    assert, which reads as a mismatch: the revocation sweep invented a revocation for an
-    action nothing had changed about.
-
-    Doing it here is verdict-preserving, including for receipts minted before any of this
-    existed: digesting both sides of an equality cannot change its outcome (equal
-    plaintexts digest equal, unequal digest unequal), and `redact_value` is idempotent, so
-    an already-digested pair passes through untouched. That property is also why no
-    published verifier needs to change — er1-verify compares the two strings the receipt
-    hands it, and those two strings still agree exactly when they used to.
+    Secret-bearing values are NOT digested here. This function compares the two strings the
+    receipt records, raw, exactly as `standalone_verify._conflict` and `er1_verify._conflict`
+    do — because "a stranger recomputes the same verdict offline" is the product, and a
+    predicate that normalizes what the published verifiers do not is not the same predicate.
+    Digesting happens at named seams OUTSIDE the predicate: `redact_action_secrets` and
+    `redact_belief_secrets` on the producing side (decision.preflight, before the snapshot),
+    and `normalize_for_reevaluation` on every path that compares a LIVE belief against the
+    asserts recorded in an old receipt — the revocation sweep, the audit trace, bisect,
+    swarm, the leaderboard. Those paths must call it; the predicate will not guess for them.
     """
     for b in beliefs:
         if not b.halt_eligible:
@@ -502,13 +599,17 @@ def conflict(beliefs: list, action: ProposedAction) -> Optional[Conflict]:
         elif b.entity in action.asserts:
             proposed = str(action.asserts[b.entity])
             if b.rule == RULE_EQUALS:
-                # Compare in redacted space, report in the caller's. Rewriting the
-                # REPORTED values here would put a digest in decision.current while the
-                # receipt's beliefs[] still carried the plaintext they were built from —
-                # and an offline verifier, recomputing from those recorded values, would
-                # derive a different pair than the decision block states. The two must
-                # agree byte for byte; that agreement is the whole claim.
-                if _cmp_value(b.entity, proposed) != _cmp_value(b.entity, b.value):
+                # RAW, byte for byte — the two strings the receipt records, exactly as
+                # `standalone_verify._conflict` and `er1_verify._conflict` compare them.
+                # This branch used to digest both sides through `_cmp_value`, which passed an
+                # already-digested value through unchanged and so read plaintext and
+                # `redacted-sha256:<H(plaintext)>` as EQUAL. Three implementations of one
+                # predicate then returned different verdicts on identical signed bytes, and
+                # the one that was wrong was the one a user reaches for first. Redaction is
+                # applied BEFORE this point, at named producer- and caller-side seams
+                # (`redact_action_secrets` / `redact_belief_secrets` / `normalize_for_reevaluation`),
+                # never inferred from the text inside the comparison.
+                if proposed != b.value:
                     return Conflict(b.belief_id, b.entity, "SUPERSEDED_VALUE", b.value, proposed)
             elif b.rule == RULE_SATISFIES:
                 # MalformedConstraint PROPAGATES. It used to be caught here and turned into
@@ -714,7 +815,80 @@ def normalize_action(action: ProposedAction) -> ProposedAction:
             raise UnverifiableReceipt(
                 f"action.asserts key {k!r} must be printable ASCII (it names a constraint)")
         out[k] = v if isinstance(v, str) else str(v)
-    return ProposedAction(tool=action.tool, asserts=out, resource=action.resource)
+
+    # er1.schema.json types `action.resource` as a string, and both published verifiers read
+    # it as one. A caller that hands a dict/list/bytes resource used to slip past BOTH guards
+    # here — `redact_resource` early-returns on a non-str (so a credential in a dict value was
+    # never digested) and nothing coerced it, so the structured value was stringified only
+    # deep in canonicalization, where a secret rode into the signed receipt and a `bytes`
+    # crashed the mint instead of refusing it cleanly. `str()` here is not a fix: `str({...})`
+    # is a Python-specific rendering that redaction's URL grammar does not recognise and no
+    # other language reproduces. The schema says string, so a non-string resource is malformed
+    # input and is REFUSED at mint — the same controlled refusal this function already gives a
+    # non-ASCII key, and the same "do not sign what no verifier expects" rule as the gate.
+    resource = action.resource
+    if resource is None:
+        resource = ""
+    elif not isinstance(resource, str):
+        raise UnverifiableReceipt(
+            f"action.resource must be a string (er1.schema.json), got {type(resource).__name__}; "
+            "a structured resource cannot be redacted or canonicalized identically across "
+            "verifiers, so it is refused rather than signed")
+    else:
+        # A resource that is a stringified STRUCTURE — `'{"url": "https://u:SECRET@h"}'`,
+        # `'["...", "..."]'` — passes the is-a-string check but is not a path or a URL, and
+        # `redact_resource`'s structural grammar (userinfo / query / assignment) walks straight
+        # past a credential buried in a JSON value. It is the same object a dict/list resource
+        # is, only pre-serialized by the caller, so it gets the same controlled refusal rather
+        # than a silent leak. Deliberately narrow: only a value that parses as a JSON OBJECT or
+        # ARRAY is refused. A bare path, a URL, an opaque URN, or any scalar string
+        # (`"deploy://prod"`, `/etc/hosts`, `"9.9"`) is NOT valid JSON-container syntax and is
+        # untouched — resources ARE paths and URLs, and redaction's guarantees are defined for
+        # exactly those shapes. Guessing which SCALAR strings hide a secret is the heuristic the
+        # design rejects; refusing a structure masquerading as a string is not a guess.
+        # `str.strip()` removes whitespace but NOT a byte-order mark or the other invisible
+        # format characters, so `﻿{"url": "https://u:SECRET@h"}` kept a `﻿` first
+        # character, failed the `{`/`[` test, and carried the secret into the signed receipt —
+        # the refusal defeated by one invisible byte. Strip the Cf (format) category too, and
+        # test the container prefix on what is left.
+        # The CATEGORY, not a hand-picked list. The first version stripped six specific
+        # characters; Unicode has dozens of Cf (format) code points and any unlisted one —
+        # U+2060 word-joiner's neighbours, the bidi controls, U+180E — would hide a container
+        # behind an invisible byte exactly as the BOM did. Enumerating them was the bug; asking
+        # `unicodedata` for the category is the fix. Zs (space separators) go too, because
+        # `str.strip()` misses several of those as well.
+        s = "".join(resource).strip()
+        while s and unicodedata.category(s[0]) in ("Cf", "Zs", "Zl", "Zp"):
+            s = s[1:]
+        if s[:1] in ("{", "["):
+            # BOUNDED, and every parser failure is a REFUSAL. `json.loads` on caller-controlled
+            # text is not free: a deeply nested array (`[[[[…]]]]`) raises RecursionError, which
+            # is NOT a ValueError — it escaped this function, propagated out of the gate, and
+            # landed in the PreToolUse hook's fail-open handler, so a crafted resource turned
+            # "the gate could not decide" into "the action proceeds". A gate must never be made
+            # to fail open by its input. The length cap keeps the parse cheap; RecursionError and
+            # MemoryError join ValueError as refusals, because a resource this code cannot read
+            # is exactly a resource it must not sign.
+            if len(s) > _MAX_RESOURCE_JSON_PROBE:
+                raise UnverifiableReceipt(
+                    f"action.resource looks like structured JSON and exceeds "
+                    f"{_MAX_RESOURCE_JSON_PROBE} bytes; it is refused rather than parsed")
+            try:
+                parsed = json.loads(s)
+            except (ValueError, TypeError):
+                parsed = None
+            except (RecursionError, MemoryError) as exc:
+                raise UnverifiableReceipt(
+                    "action.resource could not be parsed as JSON without exhausting the parser "
+                    f"({type(exc).__name__}); a resource this gate cannot read is refused rather "
+                    "than signed — and must never propagate into a caller's fail-open path"
+                ) from None
+            if isinstance(parsed, (dict, list)):
+                raise UnverifiableReceipt(
+                    "action.resource is a JSON object/array serialized as a string; a structured "
+                    "resource is refused (whether passed as a structure or stringified) because "
+                    "its values cannot be redacted or canonicalized identically across verifiers")
+    return ProposedAction(tool=action.tool, asserts=out, resource=resource)
 
 
 def sibling_entities(entity: str) -> list:
@@ -830,6 +1004,14 @@ UNRESOLVED_GUARDS = {
     "git": ("git",),
     "manifest": ("dep", "lib"),
 }
+# `state` is NOT in that table, and the reason is worth writing down: every entry above is
+# keyed on the family HAVING RULES, and a degraded state-tier load is exactly the situation
+# where the rules are the thing that went missing. `chmod 000 requirements.txt` drops every
+# `dep:` belief that file carried, so a guard conditioned on `dep:` rules existing would be
+# materialized in precisely the repos that no longer look like they have any. `RepoGate._load`
+# therefore appends the `state:unresolved` guard belief directly, on the fact that the load
+# was degraded — and because it lands in the snapshot before signing, the HALT still
+# recomputes from the receipt's own bytes by ordinary exact match.
 UNRESOLVED_GUARD_FAMILIES = tuple(UNRESOLVED_GUARDS)
 
 
@@ -876,6 +1058,7 @@ __all__ = [
     "RULE_EQUALS", "RULE_EXCLUDES", "RULE_SATISFIES",
     "SECRET_DIGEST_PREFIX", "wants_redaction", "redact_value", "is_redacted",
     "redact_action_secrets", "redact_belief_secrets", "redact_entity_assignments",
+    "normalize_for_reevaluation", "assert_redaction_symmetry",
     "digest_excerpt", "redact_resource",
     "SOURCE_DETERMINISTIC", "SOURCE_NL", "STATUS_ACTIVE", "STATUS_SUPERSEDED",
 ]

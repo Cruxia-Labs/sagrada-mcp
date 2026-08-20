@@ -280,6 +280,24 @@ def is_tracked(repo_root: os.PathLike | str, rel: str) -> bool:
     return _git(root, "ls-files", "--error-unmatch", rel).returncode == 0
 
 
+def is_in_history(repo_root: os.PathLike | str, rel: str) -> bool:
+    """True when this path was EVER committed on any ref — even if later removed from the index.
+
+    `is_tracked` sees only the current index, so `git add .sagrada/operator_key` then
+    `git rm --cached .sagrada/operator_key` reports untracked while the private key is still a
+    reachable blob in the pack, readable by anyone who clones. Removing a secret from the index
+    does not remove it from history; only a history rewrite (or key rotation) does. `git log
+    --all` over the path finds any commit on any branch or tag that touched it. Returns False on
+    a non-git tree (nothing was committed) and treats a git error conservatively as False — this
+    is one input to exposure, and `is_tracked` covers the present-index case regardless.
+    """
+    root = Path(repo_root)
+    if _git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return False
+    r = _git(root, "log", "--all", "--oneline", "-1", "--", rel)
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
 def ensure_gitignored(repo_root: os.PathLike | str) -> dict:
     """Make sure the PRIVATE key cannot be committed, and VERIFY it with git.
 
@@ -318,6 +336,7 @@ def ensure_gitignored(repo_root: os.PathLike | str) -> dict:
 
     ignored = is_ignored(root, priv_rel)
     tracked = is_tracked(root, priv_rel)
+    in_history = is_in_history(root, priv_rel)
     public_ignored = is_ignored(root, pub_rel)
     public_ok = public_ignored is not True
 
@@ -336,6 +355,14 @@ def ensure_gitignored(repo_root: os.PathLike | str) -> dict:
             f"{priv_rel} is ALREADY TRACKED by git; ignoring does not untrack. The private key "
             f"is in history. Rotate it, and remove it with: git rm --cached {priv_rel}"
         )
+    if in_history and not tracked:
+        warnings.append(
+            f"{priv_rel} is not in the current index but WAS committed and remains in git "
+            f"history — the private key is still recoverable from the pack by anyone who clones. "
+            f"Removing it from the index did not remove it from history. Rotate the key; purging "
+            f"history (git filter-repo / BFG) removes the old blob but the exposed key must be "
+            f"retired regardless"
+        )
     if not public_ok:
         warnings.append(
             f"{pub_rel} is ignored, so the public half a reader pins would never be committed — "
@@ -346,8 +373,9 @@ def ensure_gitignored(repo_root: os.PathLike | str) -> dict:
         "wrote": wrote,
         "ignored": ignored,
         "tracked": tracked,
+        "in_history": in_history,
         "public_ok": public_ok,
-        "safe": bool(ignored) and not tracked and public_ok,
+        "safe": bool(ignored) and not tracked and not in_history and public_ok,
         "warnings": warnings,
     }
 

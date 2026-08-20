@@ -2,18 +2,35 @@
 
 `sagrada-mcp` must install into a clean venv with `pip install sagrada-mcp`
 and zero sibling-checkout requirements. Its two dependencies are not yet on
-PyPI, so the exact modules the server needs are vendored here. The server
-**always tries the real packages first** and only falls back to these copies:
+PyPI, so the exact modules the server needs are vendored here.
+
+**These copies always win. There is no fallback to the bare names.**
 
 ```python
-try:
-    from sagrada_tracker.tracker import ReasoningTracker   # real package wins
-except ImportError:
-    from sagrada_mcp._vendor.sagrada_tracker.tracker import ReasoningTracker
+from sagrada_mcp._vendor.sagrada_tracker.tracker import ReasoningTracker
 ```
 
-A repo checkout (or a future `pip install sagrada-tracker`) therefore behaves
-exactly as before; this directory is dead code in that case.
+This is deliberate, and it is the reverse of what this file said before
+2026-08-20. `sagrada_preflight` decides HALT/ALLOW and signs the receipt;
+`chain_receipt_core.canonical_json` decides which bytes get signed. **Neither
+`sagrada_preflight` nor `sagrada_tracker` nor `chain_receipt_core` is a name we
+hold on PyPI.** Importing the bare name first means anything installed under that
+name silently replaces the gate — dependency confusion pointed at the
+security-critical component, with the substitution invisible because the fallback
+is supposed to be invisible.
+
+The positive form of the rule: a receipt stamped `sagrada-mcp/0.3` must have been
+produced by the code that shipped inside sagrada-mcp 0.3 — the copy this repo's
+tests run against and reviewers read. Resolving to whatever happens to be
+importable breaks that correspondence, and the correspondence is the product.
+
+Consequence: a monorepo checkout no longer shadows these with its live sources.
+That is intended — this repo is the published artifact, not a view onto another
+one. Edit the upstream sources and re-run `revendor_preflight.py`.
+
+Enforced by `tests/test_vendor_binding.py`, which installs a hostile
+`sagrada_preflight` ahead of everything on `sys.path` and asserts the server still
+loads this copy. It is verified to fail if the ordering is ever put back.
 
 ## Where these come from
 
@@ -53,9 +70,16 @@ Deliberately **not** vendored:
 
 When `sagrada-tracker` is published to PyPI:
 
-1. Uncomment `"sagrada-tracker>=..."` in `pyproject.toml` `[project.dependencies]`.
-2. Delete `_vendor/sagrada_tracker/` (the try/real-first import already prefers
-   the installed package; no server code change needed).
+**Only once we hold the name.** Depending on a published `sagrada-tracker` is
+safe when it is *our* published `sagrada-tracker`, pinned to a version we cut;
+until then the vendored copy is the only copy whose provenance we can state.
+
+1. Uncomment `"sagrada-tracker>=..."` in `pyproject.toml` `[project.dependencies]`,
+   with a lower bound, not an open range.
+2. Delete `_vendor/sagrada_tracker/` **and** change the imports in `server.py` to
+   the bare name in the same commit. There is no fallback to leave behind, so the
+   deletion alone would break the import rather than silently re-resolving — which
+   is the failure mode we want if these two steps ever come apart.
 3. When the crux read path ships in a published package, do the same for
    `_vendor/ask_grammar.py` + `_vendor/crux.py` and update `_ask_grammar()` in
    `server.py` to import from that package.
