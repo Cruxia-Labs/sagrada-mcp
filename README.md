@@ -1,5 +1,10 @@
 # sagrada-mcp
 
+[![PyPI](https://img.shields.io/badge/PyPI-sagrada--mcp_0.3.1-EB0F10?style=flat-square)](https://pypi.org/project/sagrada-mcp/)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-111111?style=flat-square)](LICENSE)
+[![MCP: stdio](https://img.shields.io/badge/MCP-io.github.Cruxia--Labs%2Fsagrada--mcp-111111?style=flat-square)](server.json)
+[![Receipts: ER1](https://img.shields.io/badge/Receipts-ER1_Ed25519-111111?style=flat-square)](https://github.com/Cruxia-Labs/er1-spec)
+
 Model Context Protocol (MCP) server for Sagrada — track and verify reasoning
 state for AI systems, and read attested repo-history records.
 
@@ -7,6 +12,19 @@ Sagrada gives Claude Code (and any MCP-capable client) durable,
 content-addressed memory of design decisions, claim revisions, contradictions,
 and the cryptographically verifiable chain of edits that produced the current
 knowledge state.
+
+## 30-Second MCP Setup (`.mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "sagrada": {
+      "command": "uvx",
+      "args": ["sagrada-mcp"]
+    }
+  }
+}
+```
 
 ## What this repository is
 
@@ -24,8 +42,7 @@ mkdir -p /tmp/tagged && git archive v0.3.0 | tar x -C /tmp/tagged
 diff -r /tmp/tagged /tmp/sagrada_mcp-0.3.0 --exclude PKG-INFO   # no output
 ```
 
-CI runs that diff on every push. **`main` is ahead of `v0.3.0`** and carries
-unreleased work; `pip install sagrada-mcp` gives you the tag, not the branch.
+CI runs that diff on tagged releases. `v0.3.1` is the current PyPI release; `main` may carry documentation or post-tag updates between releases.
 
 What is *not* here: the compiled `sagrada` engine (Rust), which the 12
 reasoning-tracker tools need. It installs from PyPI as `sagrada-engine`, and
@@ -166,11 +183,7 @@ state_root, receipt) for offline verification.
 | `key_history` | Every recorded value of one tracked key, oldest first, with the record reference |
 | `key_status` | Whether a tracked key is live, retired, or died-and-came-back |
 
-**There is no public builder for `.crux` artifacts yet.** The reader is here and is
-stdlib-only, so these six tools work fully against an artifact you already have — but the
-tool that *builds* one is not in this repo and is not published. If you have no artifact,
-each crux tool returns a pointer rather than failing, and until a builder ships that
-pointer is the honest end of the road for a public user.
+**Building a `.crux` repo-history artifact:** Install [`sagrada-distill`](https://github.com/Cruxia-Labs/sagrada-distill) (`pipx install sagrada-distill`), compile any git repository offline via `sagrada-distill transform . --out ./repo.crux`, and point `SAGRADA_CRUX=./repo.crux` at the resulting directory (or browse `250` pre-compiled open-source repository brains in [`collexiv-capsules`](https://github.com/Cruxia-Labs/collexiv-capsules)).
 
 ## Resources provided (3)
 
@@ -192,3 +205,7 @@ pointer is the honest end of the road for a public user.
 ## License
 
 Apache-2.0. Published by [Cruxia-Labs](https://github.com/Cruxia-Labs).
+
+---
+
+**Cruxia-Labs Ecosystem:** [`cruxia`](https://github.com/Cruxia-Labs/cruxia) · [`onesesh`](https://github.com/Cruxia-Labs/onesesh) · [`collexiv-capsules`](https://github.com/Cruxia-Labs/collexiv-capsules) · [`er1-spec`](https://github.com/Cruxia-Labs/er1-spec) · [`sagrada-linter`](https://github.com/Cruxia-Labs/sagrada-linter) · [`sagrada-distill`](https://github.com/Cruxia-Labs/sagrada-distill) · [`campanile`](https://github.com/Cruxia-Labs/campanile) · [`buto`](https://github.com/Cruxia-Labs/buto)

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.Cruxia-Labs/sagrada-mcp",
+  "description": "21-tool MCP server for deterministic preflight write-barriers, reasoning state tracking, and Ed25519 ER1 receipts.",
+  "repository": {
+    "url": "https://github.com/Cruxia-Labs/sagrada-mcp",
+    "source": "github"
+  },
+  "version": "0.3.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "sagrada-mcp",
+      "version": "0.3.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
