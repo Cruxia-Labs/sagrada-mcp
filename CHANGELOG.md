@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.3.1 — unreleased
+## 0.3.2 — 2026-12-14
+
+- Added Official MCP Registry `server.json` (`io.github.Cruxia-Labs/sagrada-mcp`) and PyPI verification marker.
+- Linked [`sagrada-distill`](https://github.com/Cruxia-Labs/sagrada-distill) as the public offline `.crux` repository-history builder.
+
+## 0.3.1 — 2026-12-08
 
 **Security release. If you are running 0.3.0, upgrade.** Every defect in the first
 section below is present in 0.3.0 as published, and several of them put secrets into

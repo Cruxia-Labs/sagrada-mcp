@@ -1,6 +1,8 @@
 # sagrada-mcp
 
-[![PyPI](https://img.shields.io/badge/PyPI-sagrada--mcp_0.3.1-EB0F10?style=flat-square)](https://pypi.org/project/sagrada-mcp/)
+<!-- mcp-name: io.github.Cruxia-Labs/sagrada-mcp -->
+
+[![PyPI](https://img.shields.io/badge/PyPI-sagrada--mcp_0.3.2-EB0F10?style=flat-square)](https://pypi.org/project/sagrada-mcp/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-111111?style=flat-square)](LICENSE)
 [![MCP: stdio](https://img.shields.io/badge/MCP-io.github.Cruxia--Labs%2Fsagrada--mcp-111111?style=flat-square)](server.json)
 [![Receipts: ER1](https://img.shields.io/badge/Receipts-ER1_Ed25519-111111?style=flat-square)](https://github.com/Cruxia-Labs/er1-spec)
@@ -42,7 +44,7 @@ mkdir -p /tmp/tagged && git archive v0.3.0 | tar x -C /tmp/tagged
 diff -r /tmp/tagged /tmp/sagrada_mcp-0.3.0 --exclude PKG-INFO   # no output
 ```
 
-CI runs that diff on tagged releases. `v0.3.1` is the current PyPI release; `main` may carry documentation or post-tag updates between releases.
+CI runs that diff on tagged releases. `v0.3.2` is the current PyPI release; `main` may carry documentation or post-tag updates between releases.
 
 What is *not* here: the compiled `sagrada` engine (Rust), which the 12
 reasoning-tracker tools need. It installs from PyPI as `sagrada-engine`, and
