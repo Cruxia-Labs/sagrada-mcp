@@ -1,0 +1,28 @@
+name: Publish to Official MCP Registry
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish-mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Official MCP Publisher CLI
+        run: |
+          curl -sSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.31/mcp-publisher_linux_amd64.tar.gz -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp
+          chmod +x /tmp/mcp-publisher
+
+      - name: Validate & Publish io.github.Cruxia-Labs/sagrada-mcp via GitHub OIDC
+        run: |
+          /tmp/mcp-publisher validate server.json
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish server.json

@@ -1020,6 +1020,21 @@ def _handle_preflight(tool: str, args: dict, cwd: str | None = None) -> dict:
         )
     if verdict == "HALT":
         out["fix"] = suggest_fix(rec)
+    elif out["allowed"] and tool in ("Write", "Edit", "MultiEdit"):
+        _cand = (args or {}).get("content") or (args or {}).get("new_string") or ""
+        _fpath = str((args or {}).get("file_path") or (args or {}).get("path") or "")
+        if _cand and (_fpath.endswith(".py") or not _fpath):
+            _tombs = _load_repo_cloak_tombstones(gate.repo_path)
+            if _tombs:
+                _cres = _cloak.cloak_pretool_tombstone_gate(str(_cand), _tombs)
+                if not _cres["allow"] and _cres["blocked_by_tombstone_id"] is not None:
+                    out["allowed"] = False
+                    out["verdict"] = "HALT"
+                    out["cloak_tombstone_hit"] = _cres["blocked_by_tombstone_id"]
+                    out["summary"] = (
+                        f"HALT: candidate Python AST matches retracted tombstone "
+                        f"{_cres['blocked_by_tombstone_id']}"
+                    )
     try:
         with open(_ledger_path(gate.repo_path), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
@@ -1250,6 +1265,99 @@ def _repo_continuity(receipt: dict, pinned_fingerprint: str | None) -> dict:
     except Exception as exc:            # a verifier that raises is a verifier that answered nothing
         return {"status": "error", "detail": f"{type(exc).__name__}: {exc}"}
 
+
+
+# ---------------------------------------------------------------------------
+# Cloak AST Tombstone, Zero-Zombie Handoff & Lean 4 Proof-Drift Tools (0.3.3)
+# ---------------------------------------------------------------------------
+from sagrada_mcp import cloak as _cloak
+
+
+def _load_repo_cloak_tombstones(repo: Path) -> list[dict]:
+    p = repo / ".sagrada" / "cloak_tombstones.json"
+    if not p.is_file():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict)]
+        if isinstance(raw, dict) and isinstance(raw.get("tombstones"), list):
+            return [x for x in raw["tombstones"] if isinstance(x, dict)]
+    except Exception:
+        return []
+    return []
+
+
+@mcp.tool()
+def cloak_check_patch(candidate_code: str, tombstones_json: str = "[]", kind: str = "python") -> str:
+    """Check candidate Python or Lean 4 source against retracted structural AST tombstones.
+
+    Computes an alpha-rename-invariant, docstring-stripped structural fingerprint so a
+    retracted bug cannot re-enter under renamed variables or reformatted comments. If
+    `tombstones_json` is empty (`"[]"`), automatically checks `.sagrada/cloak_tombstones.json`
+    in the active repository when present.
+    """
+    try:
+        fp = _cloak.compute_structural_patch_and_lean_fingerprint(candidate_code, kind=kind)
+        if kind != "python":
+            return json.dumps({
+                "allow": True,
+                "kind": kind,
+                "candidate_fingerprint": fp,
+                "blocked_by_tombstone_id": None,
+            }, indent=2)
+        parsed = json.loads(tombstones_json) if tombstones_json.strip() else []
+        if not isinstance(parsed, list):
+            return json.dumps({"error": "tombstones_json must be a JSON array of tombstone objects"})
+        tombstones = parsed if parsed else _load_repo_cloak_tombstones(_repo_root())
+        verdict = _cloak.cloak_pretool_tombstone_gate(candidate_code, tombstones)
+        verdict["kind"] = kind
+        verdict["tombstones_checked"] = len(tombstones)
+        return json.dumps(verdict, indent=2)
+    except Exception as exc:
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool()
+def cloak_compress_handoff(turns_json: str, crux_nodes_json: str = "[]", max_chars: int = 2400) -> str:
+    """Compile a zero-zombie session handoff prompt that prunes retracted dead-end branches.
+
+    Propagates `RETRACTED` status transitively across `derives_from` edges and scrubs
+    retired forbidden phrases so downstream agents inherit active invariants and tombstoned
+    IDs without reviving dead patches.
+    """
+    try:
+        turns = json.loads(turns_json) if turns_json.strip() else []
+        nodes = json.loads(crux_nodes_json) if crux_nodes_json.strip() else []
+        if not isinstance(turns, list) or not isinstance(nodes, list):
+            return json.dumps({"error": "turns_json and crux_nodes_json must decode to JSON lists"})
+        raw_chars = len(turns_json) + len(crux_nodes_json)
+        res = _cloak.compile_zero_zombie_handoff_context(turns, nodes, max_chars=int(max_chars))
+        comp_chars = len(res["compiled_prompt"])
+        res["raw_chars"] = raw_chars
+        res["compiled_chars"] = comp_chars
+        res["compression_pct"] = round(100.0 * (1.0 - (comp_chars / max(raw_chars, 1))), 2)
+        return json.dumps(res, indent=2)
+    except Exception as exc:
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool()
+def cloak_audit_lean_drift(old_lean_src: str, new_lean_src: str, prior_reviews_json: str) -> str:
+    """Audit evolving Lean 4 proofs for transitive helper drift, signature edits, or sorry/admit holes.
+
+    Preserves prior review verdicts when only comments, layout, or local proof tactics changed,
+    and marks `NEEDS_REASSESSMENT` whenever a theorem signature, transitive `def` dependency,
+    or `sorry`/`admit` token changes.
+    """
+    try:
+        prior = json.loads(prior_reviews_json) if prior_reviews_json.strip() else {}
+        if not isinstance(prior, dict):
+            return json.dumps({"error": "prior_reviews_json must decode to a JSON object"})
+        res = _cloak.audit_evolving_lean4_proof_reviews(old_lean_src, new_lean_src, prior)
+        return json.dumps(res, indent=2)
+    except Exception as exc:
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
 
 # ---------------------------------------------------------------------------
 # Resources

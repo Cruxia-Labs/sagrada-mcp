@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.Cruxia-Labs/sagrada-mcp -->
 
-[![PyPI](https://img.shields.io/badge/PyPI-sagrada--mcp_0.3.2-EB0F10?style=flat-square)](https://pypi.org/project/sagrada-mcp/)
+[![PyPI](https://img.shields.io/badge/PyPI-sagrada--mcp_0.3.3-EB0F10?style=flat-square)](https://pypi.org/project/sagrada-mcp/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-111111?style=flat-square)](LICENSE)
 [![MCP: stdio](https://img.shields.io/badge/MCP-io.github.Cruxia--Labs%2Fsagrada--mcp-111111?style=flat-square)](server.json)
 [![Receipts: ER1](https://img.shields.io/badge/Receipts-ER1_Ed25519-111111?style=flat-square)](https://github.com/Cruxia-Labs/er1-spec)
@@ -44,7 +44,7 @@ mkdir -p /tmp/tagged && git archive v0.3.0 | tar x -C /tmp/tagged
 diff -r /tmp/tagged /tmp/sagrada_mcp-0.3.0 --exclude PKG-INFO   # no output
 ```
 
-CI runs that diff on tagged releases. `v0.3.2` is the current PyPI release; `main` may carry documentation or post-tag updates between releases.
+CI runs that diff on tagged releases. `v0.3.3` is the current PyPI release; `main` may carry documentation or post-tag updates between releases.
 
 What is *not* here: the compiled `sagrada` engine (Rust), which the 12
 reasoning-tracker tools need. It installs from PyPI as `sagrada-engine`, and
@@ -60,7 +60,7 @@ pip install sagrada-mcp
 ```
 
 This installs the server plus vendored copies of its not-yet-published
-dependencies (see `_vendor/README.md`). One server, **21 tools**:
+dependencies (see `_vendor/README.md`). One server, **24 tools**:
 
 - The 3 **preflight-gate tools** (`preflight_action`, `list_beliefs`,
   `verify_receipt`) gate consequential tool calls against the repo's typed
@@ -90,6 +90,7 @@ dependencies (see `_vendor/README.md`). One server, **21 tools**:
   in-band. Installing the package does **not** register it — nothing here edits your
   Claude settings. You add it yourself; `preflight_hook.py` carries the exact
   one-line entry to paste.
+- The 3 **cloak AST & proof-drift tools** (`cloak_check_patch`, `cloak_compress_handoff`, `cloak_audit_lean_drift`) block alpha-renamed zombie patches against retracted AST tombstones, prune retracted dead-end branches from session handoffs, and flag transitive helper drift in Lean 4 proofs.
 - The 6 **repo-record (crux) tools** are fully functional given a `.crux`
   artifact (`SAGRADA_CRUX`). Without one they return a helpful error string.
 - The 12 **reasoning-tracker tools** additionally need the compiled
@@ -136,7 +137,7 @@ runs, and the test suite binds the same ones the server did
 
 (In a repo checkout use `"command": "python", "args": ["-m", "sagrada_mcp.server"]`.)
 
-## Tools provided (21)
+## Tools provided (24)
 
 ### Preflight gate (3) — deterministic, no engine required
 
@@ -152,6 +153,14 @@ installs, deploy targets, env assignments. An action expressed in a form it does
 not recognise is **not** mapped, and an unmapped action does not conflict with
 anything, so it is ALLOWed. Treat HALT as an enforced policy check on recognised
 actions, not as containment.
+
+### Cloak AST & proof-drift firewall (3) — deterministic, stdlib-only
+
+| Tool | Purpose |
+|------|---------|
+| `cloak_check_patch` | Block alpha-renamed or reformatted Python patches matching retracted AST tombstones |
+| `cloak_compress_handoff` | Compile a session handoff prompt that prunes retracted branches and forbidden phrases |
+| `cloak_audit_lean_drift` | Flag Lean 4 theorems whose transitive `def` helpers, signatures, or `sorry` tokens changed |
 
 ### Reasoning tracker (12) — require the compiled `sagrada` engine
 

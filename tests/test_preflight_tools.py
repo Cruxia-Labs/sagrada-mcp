@@ -46,10 +46,10 @@ def server(tmp_path, monkeypatch):
     S._gate = None
 
 
-def test_the_server_exposes_exactly_21_tools(server):
+def test_the_server_exposes_exactly_24_tools(server):
     tools = sorted(t.name for t in asyncio.run(server.mcp.list_tools()))
-    assert len(tools) == 21, tools
-    for name in ("preflight_action", "list_beliefs", "verify_receipt"):
+    assert len(tools) == 24, tools
+    for name in ("preflight_action", "list_beliefs", "verify_receipt", "cloak_check_patch", "cloak_compress_handoff", "cloak_audit_lean_drift"):
         assert name in tools
 
 
